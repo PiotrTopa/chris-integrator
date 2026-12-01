@@ -381,6 +381,13 @@ CFG = dict(
     lead_v_k=1.25, lead_v_floor=0.1, lead_v_rel=0.0, lead_v_bias=0.045, lead_v_bias_max=0.35, lead_v_stand=0.12,
     lead_v_stand_rel=0.06, lead_y_std=0.7, lead_tau_x=1.0, lead_tau_v=2.0, lead_open=1.0, lead_pd=0.9, lead_other=7e-4,
     lead_near_m=5.0, lead_near_rel=0.35, lead_side_m=4.0, lead_range=True, lead_velocity=True,
+    #   lead_blend_m   0: not. Else the distance is read as a blend (docs/DESIGN.md section 6a): the network reports
+    #                  x = p d + (1 - p) D0 (p its probability, D0 what it says with no lead: lead_blend_m +
+    #                  lead_blend_s x the car's speed), so a return nearer than D0 is taken as
+    #                  d = x - (1 - p) / p (D0 - x), with (1 - p) / p x the larger of lead_blend_std_m and
+    #                  lead_blend_std_rel x (D0 - x) more in its sigma (at lead_prob 0.9, 10 m, at rest: 2 m, 1.1 m)
+    #                  D0 - x no more than lead_blend_gap_rel x the distance
+    lead_blend_m=0.0, lead_blend_s=4.5, lead_blend_std_m=10.0, lead_blend_std_rel=0.5, lead_blend_gap_rel=2.0,
 )
 _XC_END = 105                    # the scan's xcfg up to the scale rates' baselines (chris_native.c XC_GHYP)
 _NOEV = (0.0, 0.0, math.nan, 0.0, math.nan, math.nan, 0.0)      # a detection the evidence does not read

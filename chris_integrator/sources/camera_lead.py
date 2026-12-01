@@ -61,6 +61,33 @@ DEFAULT_CFG = dict(
     dist_walk_rel=0.0,
     relocate_v_tol=None, relocate_y_tol=1.0,
     reacquire_s=0.0, reacquire_tol_m=3.0, reacquire_tol_rel=0.15,
+    # the reported distance as a blend (off: None). The network's distance is its hypothesis' distance only while it
+    # is sure of the lead: as its probability p falls, the number moves towards what it says with no lead at all
+    # (x = p d + (1 - p) D0; D0 is 13-40 m with the car at rest and near 90 m at 14 m/s: docs/DESIGN.md section
+    # 6a). With `blend_far_m` set, D0 = blend_far_m + blend_far_s x the car's speed, a frame nearer than D0 is read
+    # as d = x - (1 - p) / p (D0 - x), and what is not known of D0 (the larger of `blend_far_std_m` and
+    # `blend_far_std_rel` x (D0 - x)) is an error of the frame that no number of frames averages away:
+    # (1 - p) / p times it. A frame teaches the track no better than that, and nothing where the track knows the
+    # distance better already.
+    # The correction is made in full from `blend_sure` on and not at all under `blend_unsure` (the relation is
+    # measured on frames the network is fairly sure of; of a frame it is not, all of (1 - p) / p (D0 - x) is unknown).
+    # D0 - x is taken as no more than `blend_gap_rel` x the distance (measured: 2 to 4 times a near lead's distance).
+    blend_far_m=None, blend_far_s=4.5, blend_far_std_m=10.0, blend_far_std_rel=0.5, blend_sure=0.85, blend_unsure=0.6,
+    blend_gap_rel=2.0,
+    # ... and the track is moved to another distance under its id (`relocate_v_tol`) only by as much as the camera's
+    # own range error can be: beyond the larger of these the other hypothesis is another object
+    blend_relocate_m=2.0, blend_relocate_rel=0.2,
+    blend_v_std=1.0,             # the speed of an unsure frame is unsure likewise: (1 - p) / p times this (m/s) more
+    # A frame the track learns nothing from (it knows the distance better than the frame can) and that is less
+    # probable than `acquire_prob` is no evidence that the lead is there: the track coasts on it as on no frame.
+    blend_stand_walk_rel=0.05,   # standing: the distance's slow walk is that of a sure frame (this share of the distance)
+    # a change of the lead while both stand (with the blend read): no vehicle moves there, so the track is neither
+    # moved to another distance under its id nor replaced within the fraction of a second a cut-in gets on the
+    # road: the other hypothesis must last this long, and it is another object (a new id)
+    stand_change_confirm_s=1.5,
+    # the distance's own error lives about a second (docs/RADAR.md section 13: autocorrelation 0.45 at 0.1 s, 0.15 at
+    # 1 s): with `x_tau_s` a frame is taken as dt / x_tau_s of an independent one (None: each frame as a new one)
+    x_tau_s=None,
 )
 
 # Per road model, on top of DEFAULT_CFG; a key set by the user's config wins (chris-roadsense docs/lanes/L27-new-model-default.md, L29).
@@ -138,6 +165,7 @@ class CameraLeadModel(SensorModel):
         self.acq_score = 0.0
         self.acq_prev = None
         self.ghost = None
+        self._stands = False          # the car stands in this frame (the ego state's verdict)
         self.z = None                 # the frame's raw hypothesis (for the `vision` block of the lead message)
         self.other = None             # another sensor's hit on the current track in this frame: (source, age_s)
 
@@ -160,6 +188,36 @@ class CameraLeadModel(SensorModel):
         rv = f * (max(c["rv_floor"], c["rv_scale"] * z["sv"]) + c["rv_rel"] * z["x"])
         return rx * rx, rv * rv
 
+    def _deblend(self, z, v_ego=0.0):
+        """The frame with its distance read as a blend (`blend_far_m`): "x" the hypothesis' distance, "xb" the
+        variance of what the blend leaves unknown of it (an error that lasts); the frame as it is when off."""
+        c = self.cfg
+        if c["blend_far_m"] is None or z is None:
+            return z
+        d0 = c["blend_far_m"] + c["blend_far_s"] * abs(v_ego)
+        p = min(1.0, max(z["p"], 1e-3))
+        k = (1.0 - p) / p
+        gap = min(max(d0 - z["x"], 0.0), c["blend_gap_rel"] * z["x"])
+        w = min(1.0, max(0.0, (p - c["blend_unsure"]) / max(c["blend_sure"] - c["blend_unsure"], 1e-6)))
+        xb = (k * max(c["blend_far_std_m"], c["blend_far_std_rel"] * gap)) ** 2 + ((1.0 - w) * k * gap) ** 2
+        vb = (k * c["blend_v_std"]) ** 2
+        if p < c["drop_prob"] or w <= 0.0:
+            return dict(z, xb=xb, vb=vb)                            # (an unsure frame is compared as it is)
+        return dict(z, x=max(z["x"] - w * k * gap, 0.5 * z["x"], 0.3), xb=xb, vb=vb)
+
+    def _update_x(self, tr, x, rx, rb, i=X):
+        """The distance update (i: another state's) of a frame whose error has a part that lasts (variance rb): the
+        track is left knowing the distance no better than rb, and is not touched where it knows it better. Returns
+        whether the frame was used."""
+        if not rb:
+            tr.update_scalar(i, x, rx)
+            return True
+        P = float(tr.P[i, i])
+        if P <= rb:
+            return False
+        tr.update_scalar(i, x, max(rx, rb * P / (P - rb)))
+        return True
+
     def _ry(self, z):
         c = self.cfg
         return max(c["ry_floor"], c["ry_scale"] * z["sy"] if z.get("sy") is not None else 0.0) ** 2
@@ -179,7 +237,7 @@ class CameraLeadModel(SensorModel):
         cur = self.cur
         old = (cur.x[VX], -cur.x[Y]) if cur is not None else None
         x0 = np.array([z["x"], -z["y"], vl, 0.0, 0.0])
-        P0 = np.diag([4.0 * rx, 4.0 * self._ry(z), 4.0 * rv + 1.0, 1.0, 1.0])
+        P0 = np.diag([4.0 * rx + z.get("xb", 0.0), 4.0 * self._ry(z), 4.0 * rv + 1.0, 1.0, 1.0])
         g, self.ghost = self.ghost, None
         same = False
         if g is not None and kind == "acquired" and (ts - g["ts"]) <= c["reacquire_s"] * NS:
@@ -187,10 +245,11 @@ class CameraLeadModel(SensorModel):
             same = abs(z["x"] - pred) <= max(c["reacquire_tol_m"], c["reacquire_tol_rel"] * max(pred, 0.0))
         # (a track another sensor holds is never moved to the camera's distance: the camera lets it go and takes
         # what is there, which is the same track when the jump was the camera's own range error)
-        relocate = (not same and self.other is None
+        relocate = (not same and self.other is None and not (c["blend_far_m"] is not None and self._stands)
                     and kind in ("changed", "cut_in") and old is not None and c["relocate_v_tol"] is not None
                     and z["v_rel"] is not None and abs(vl - old[0]) <= c["relocate_v_tol"]
-                    and abs(z["y"] - old[1]) <= c["relocate_y_tol"])
+                    and abs(z["y"] - old[1]) <= c["relocate_y_tol"]
+                    and (c["blend_far_m"] is None or abs(z["x"] - cur.x[X]) <= max(c["blend_relocate_m"], c["blend_relocate_rel"] * cur.x[X])))
         T = ts / NS
         if relocate:
             kind = "relocated"
@@ -365,6 +424,9 @@ class CameraLeadModel(SensorModel):
         zm = z
         if z is not None and scale is not None:
             zm = dict(z, x=z["x"] * scale, v_rel=None if z["v_rel"] is None else z["v_rel"] * scale)
+        if c["blend_far_m"] is not None:
+            zm = self._deblend(zm, v_ego)
+        self._stands = bool(stands)
         if self.departed and (not stands or ts - self.departed["ts"] > c["departed_keep_s"] * NS):
             self.departed = None
         if self.other is not None:
@@ -424,6 +486,8 @@ class CameraLeadModel(SensorModel):
         if c["dist_walk_rel"] and st is None:
             tr.P[X, X] += (c["dist_walk_rel"] * tr.x[X]) ** 2 * dt
         held = self.other is not None                    # another sensor has the track in this frame
+        if z is not None and z.get("xb") and z["p"] < c["acquire_prob"] and tr.P[X, X] <= z["xb"]:
+            z, weak = None, (z if weak is None else weak)
         if z is None:
             self.mode = "coast" if not held else "track"
             self.both_stand_s = 0.0
@@ -447,18 +511,27 @@ class CameraLeadModel(SensorModel):
         rx, rv = self._noise(z)
         vl = None if z["v_rel"] is None else z["v_rel"] + v_ego
         ended = False
-        sv = None
+        sv = sv0 = None
+        vb = z.get("vb", 0.0)
         if st is not None:
             # the motion cue first, before any distance gate: a lead that rolls off makes the distance jump out of
             # the narrow standing filter, and that frame must count as motion, not as an outlier
-            sv = max(c["hold_v_sigma"], c["hold_v_scale"] * z["sv"])
+            sv = sv0 = max(c["hold_v_sigma"], c["hold_v_scale"] * z["sv"])
+            if vb:
+                sv = math.sqrt(sv0 * sv0 + vb)
             if vl is not None and self._cusum(st, vl / sv, dt, ts):
                 st = None                                # the filter is open again (P inflated) for this frame
                 ended = True
             else:
                 # standing: the distance is a slow random walk (time constant stand_tau_s for the per-frame jitter)
-                tr.P[X, X] += rx * dt / (c["stand_tau_s"] ** 2)
-        nu, s = tr.innovation(X, z["x"], rx)
+                rw = rx if c["blend_far_m"] is None else min(rx, (c["blend_stand_walk_rel"] * tr.x[X]) ** 2)
+                tr.P[X, X] += rw * dt / (c["stand_tau_s"] ** 2)
+        rb = z.get("xb", 0.0)
+        nu, s = tr.innovation(X, z["x"], rx + rb)
+        if c["x_tau_s"]:                                 # the distance's error lives x_tau_s: a frame is dt / x_tau_s of a new one
+            rxu = rx * max(1.0, c["x_tau_s"] / dt)
+        else:
+            rxu = rx
         jump = abs(nu) > c["gate_sigma"] * math.sqrt(s) and abs(nu) > max(c["gate_min_m"], c["gate_rel"] * tr.x[X])
         if jump:
             self.evidence = "none"
@@ -468,7 +541,10 @@ class CameraLeadModel(SensorModel):
             self.miss_s += dt
             self.weak_s += dt
             self.both_stand_s = 0.0
-            if self.miss_s > max(c["coast_s"], c["change_confirm_s"] + 0.2):
+            wait = c["change_confirm_s"]
+            if c["blend_far_m"] is not None and stands:
+                wait = max(wait, c["stand_change_confirm_s"])
+            if self.miss_s > max(c["coast_s"], wait + 0.2):
                 self._start(layer, z, v_ego, ts, "changed")
             return
         self.cand = None
@@ -481,13 +557,15 @@ class CameraLeadModel(SensorModel):
         if st is not None:
             # Huber: a frame far off (a wiper pass, a passing car confusing the network) counts less, not nothing
             k = c["stand_huber"] * math.sqrt(s)
-            tr.update_scalar(X, z["x"], rx if abs(nu) <= k else rx * (abs(nu) / k) ** 2)
+            if not self._update_x(tr, z["x"], rxu if abs(nu) <= k else rxu * (abs(nu) / k) ** 2, rb) and z["p"] < c["blend_sure"]:
+                self.evidence = "weak"
             if vl is not None:
-                tr.update_scalar(VX, vl, sv * sv)
+                self._update_x(tr, vl, sv0 * sv0, vb, VX)
         else:
-            tr.update_scalar(X, z["x"], rx)
+            if not self._update_x(tr, z["x"], rxu, rb) and z["p"] < c["blend_sure"]:
+                self.evidence = "weak"
             if vl is not None:
-                tr.update_scalar(VX, vl, rv)
+                self._update_x(tr, vl, rv, z.get("vb", 0.0), VX)
         tr.update_scalar(Y, -z["y"], self._ry(z) * (4.0 if st is not None else 1.0))
         self.sx_bias += min(1.0, dt / 1.0) * (z["sx"] - self.sx_bias)
         if st is not None or ended:
@@ -514,8 +592,8 @@ class CameraLeadModel(SensorModel):
             return False
         rx, rv = self._noise(z)
         f = (c["weak_inflate"] / c["low_prob_inflate"]) ** 2     # _noise already applied low_prob_inflate
-        tr.update_scalar(X, z["x"], rx * f)
-        tr.update_scalar(VX, vl, rv * f)
+        self._update_x(tr, z["x"], rx * f, z.get("xb", 0.0))
+        self._update_x(tr, vl, rv * f, z.get("vb", 0.0), VX)
         return True
 
     def _cusum(self, st, rvn, dt, ts):
@@ -557,6 +635,8 @@ class CameraLeadModel(SensorModel):
         else:
             cd.update(x=z["x"], v=vl, ts=ts, n=cd["n"] + 1)
         need = c["cut_in_confirm_s"] if cd["closer"] else c["change_confirm_s"]
+        if c["blend_far_m"] is not None and self._stands:
+            need = max(need, c["stand_change_confirm_s"])
         if cd["n"] >= 2 and (ts - cd["t0"]) >= need * NS:
             self._start(layer, z, v_ego, ts, "cut_in" if cd["closer"] else "changed")
 

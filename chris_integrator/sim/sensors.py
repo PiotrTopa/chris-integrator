@@ -117,6 +117,49 @@ class VehicleSim:
             t += 1.0 / self.hz + rng.uniform(-0.004, 0.004)
 
 
+# The road model's lead where the network is not sure of it (`VisionSim(lead_blend=True | {...})`; docs/DESIGN.md
+# section 6a: the standstills of the recorded drives, 22 November - 1 December 2026). Its probability is held high
+# or low for a part of a second at a time, and the distance it reports is not its hypothesis' but that mixed with
+# what it says when there is no lead: x = p d + (1 - p) D0, the stated sigma likewise. A lead that stands 10 m ahead
+# then reads 9 to 27 m within a second with nothing moving.
+LEAD_BLEND = dict(
+    far_m=(22.0, 44.0),          # D0: one value per ride from this range
+    far_std_m=8.5,               # the stated sigma with no lead
+    sure=(0.93, 0.99), unsure=(0.42, 0.9),     # the probability while it is sure / while it is not, per frame
+    sure_s=(0.2, 6.0), unsure_s=(0.3, 6.0),    # how long each lasts
+    p_white=0.05,                # the frame-to-frame part of the probability while unsure (the rest drifts)
+    t0=0.0,                      # no blend before this time of the run (s): the lead is acquired as usual
+)
+
+
+class LeadBlend:
+    """The chain of `LEAD_BLEND` over the frames of one run (its own random stream: the run without it is unchanged)."""
+
+    def __init__(self, seed, opts=None):
+        self.c = dict(LEAD_BLEND, **(opts if isinstance(opts, dict) else {}))
+        self.r = random.Random(seed * 7919 + 5)
+        self.d0 = self.r.uniform(*self.c["far_m"])
+        self.sure, self.until, self.p, self.first = True, None, None, None
+
+    def apply(self, lead, t):
+        c, r = self.c, self.r
+        if self.first is None:
+            self.first = t
+        if t - self.first < c["t0"] or lead["prob"] < 0.5:
+            return lead
+        if self.until is None or t >= self.until:
+            self.sure = not self.sure if self.until is not None else True
+            self.until = t + r.uniform(*(c["sure_s"] if self.sure else c["unsure_s"]))
+            self.p = r.uniform(*(c["sure"] if self.sure else c["unsure"]))
+        lo, hi = c["sure"] if self.sure else c["unsure"]
+        if not self.sure:                                  # it wanders inside the episode
+            self.p = min(hi, max(lo, self.p + r.gauss(0.0, 0.08)))
+        p = min(0.995, max(0.31, self.p + (0.0 if self.sure else r.gauss(0.0, c["p_white"]))))
+        x, sx = lead["x"][0], lead["x_std"][0]
+        return dict(lead, prob=round(p, 3), x=[round(p * x + (1.0 - p) * self.d0, 3)] + list(lead["x"][1:]),
+                    x_std=[round(p * sx + (1.0 - p) * c["far_std_m"], 3)] + list(lead["x_std"][1:]))
+
+
 class VisionSim:
     """The road model (`road`): pose of the 200 ms image pair, the lead hypothesis, the plan. Faults:
     `knock` (t0, t1, speed factor): the incident (speed collapses, stated std explodes, a fake near lead);
@@ -124,7 +167,8 @@ class VisionSim:
 
     def __init__(self, seed=21, hz=13.0, latency=0.10, pair_lag=0.125, speed_scale=0.0, gm_sigma=0.25, gm_tau=3.0,
                  white=(0.12, 0.018), yaw_sigma=0.006, yaw_gain=1.0, mount_yaw=0.0, mount_pitch=0.0, range_scale=1.0,
-                 knock=None, off=(), lead_prob=0.93, flicker=0.04, road_model="vision", leads=True, lever=CAM_TO_AXLE):
+                 knock=None, off=(), lead_prob=0.93, flicker=0.04, road_model="vision", leads=True, lever=CAM_TO_AXLE,
+                 lead_blend=None):
         self.__dict__.update(locals())
 
     def generate(self, w):
@@ -133,6 +177,7 @@ class VisionSim:
         t = w.t0 + 0.05
         seq = 0
         low = 0
+        blend = LeadBlend(self.seed, self.lead_blend) if self.lead_blend else None
         while t < w.t0 + w.T:
             rel = t - w.t0
             if any(a <= rel < b for a, b in self.off):
@@ -188,6 +233,8 @@ class VisionSim:
                 if knocked:                                    # the incident's fake lead a few metres ahead
                     lead = {"prob": 0.8, "x": [round(5.5 + rng.gauss(0, 0.8), 2)], "y": [0.0], "v": [round(vx, 2)], "a": [0.0],
                             "x_std": [1.0], "y_std": [0.3], "v_std": [0.5], "a_std": [1.0]}
+                if self.lead_blend:
+                    lead = blend.apply(lead, t)
                 msg["leads"] = [lead]
             yield t + self.latency + rng.uniform(0.0, 0.03), msg
             seq += 1

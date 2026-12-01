@@ -386,6 +386,22 @@ on purpose:
 
 Nothing is held in either profile: a track without evidence is predicted for a bounded time, marked `coast`
 with `evidence` and `meas_age_s`, and then dropped.
+
+**The distance read as a blend** (`"blend_far_m": 30` in `lead.json` / `integrator.json` `lead`; off in the code;
+docs/DESIGN.md section 6a). The road model's distance is its hypothesis' only while it is sure of the lead: as
+`prob` falls the number moves towards what it says with no lead (20 to 45 m at rest, more at speed), so a lead that
+stands 9 m ahead reads 9 to 27 m within a second with nothing moving. With the key set a frame is read through its
+probability, an unsure frame does not move a track that knows the distance better, and no field changes its
+meaning but these:
+
+* `evidence: "weak"` also marks a frame (in `mode: "track"`) that the track learnt nothing from because the network
+  was not sure of it; `dist_std_m` then carries the network's stated spread of that frame, metres wide: "about
+  here, and the witness is unsure";
+* a frame under `prob` 0.5 that the track learns nothing from is no evidence: `mode: "coast"`, `evidence: "none"`,
+  and `lost` after 0.6 s (2.5 s while both stand);
+* `relocated` (the same `track_id` at another distance) is said only of a step up to max(2 m, 20 %), and not while
+  the car stands; a larger one is `changed` / `cut_in` with a new `track_id`, while the car stands after 1.5 s of
+  it.
 | `none` | no track | `vision` still carries the raw value |
 
 `departed`: the standing regime ended because the lead moved away while ego still stands; true from that frame

@@ -1727,3 +1727,61 @@ Not solved, and why:
 * **Following a lead at speed**: where the boxes are whole the lead's speed is the worse witness, and the
   simulator's `slow_lead` on the plain stream says 5 false episodes more for it in 12 runs. The recordings show no
   such episode in 43 minutes of following (the four "B" are queue starts).
+
+## 14. The lead's distance as a blend; whose lead is shown (lane LEADHOLD, 2026-12-01)
+
+The road model's `leads[0]` reports x = p d + (1 - p) D0: its hypothesis' distance mixed, by its own probability, with
+what it says when there is no lead (docs/DESIGN.md section 6a has the measurement: every stand of the recordings, and
+unsure frames against sure ones within half a second). The tracker reads the lead from `lead_prob` 0.9 on, where the
+blend is small but not nothing: at p 0.9, a lead 10 m ahead, the car at rest, about 2 m too far.
+
+**`lead_blend_m`** (`tracker.CFG`, 0: off, bit for bit; `radar/box.py` `_on_lead`). D0 = `lead_blend_m` +
+`lead_blend_s` (4.5 s) x the car's speed, D0 - x no more than `lead_blend_gap_rel` (2) x the distance; the return's
+range is x - (1 - p) / p (D0 - x) and its sigma has (1 - p) / p x the larger of `lead_blend_std_m` (10 m) and
+`lead_blend_std_rel` (0.5) x (D0 - x) more, in quadrature. Fixture: `tests/test_lead_blend.py::RadarBox`.
+
+Measured (fourteen recordings with a lead through the whole stack, the phone's knobs; scratch
+`leadhold/tools/trk.py`, `said.py`; `lead_blend_m` 30 against 0, the object layer reading the blend in both): the
+said `obstacle_ahead` episodes 72 -> 69 (`114700` 9 -> 8, `153449` 17 -> 15, `175051` 9 -> 8, `202650` 2 -> 3:
+inside what one re-run differs from another by); the tracker's object at the lead's place against the lead, median
++0.14 to +0.45 m -> +0.08 to +0.41 m; the unphysical 1 s windows of that object 110 -> 100 in 53 minutes. No
+finding either way: **not proposed** until the lead's zero (section 13) is settled with it.
+
+**Whose lead is shown.** The lead on the screen is the estimator's object layer's (`lead`, `view` role `lead`), which
+filters `leads[0]`; the tracker's object at the same place is marked in `view.around` (`lead`). Stage 2 of retiring
+the object layer (`lane/objlayer`: the tracker chooses the lead) was measured against today's tracker instead of
+being rebased:
+
+| the six long recordings, replayed (`trk.py`) | 26 Nov 15:20 | 26 Nov 15:34 | 27 Nov 20:26 night | 1 Dec 10:01 | 1 Dec 17:50 dusk | 1 Dec 20:52 night, rain |
+|---|---|---|---|---|---|---|
+| the shown lead has a tracker object at its place (within 1.5 m beside, max(2 m, 20 %) along) | 72 % | 75 % | 71 % | 69 % | 71 % | 61 % |
+| ... lead within 8 m / 8-15 / 15-25 / 25-40 m | 68 / 70 / 92 / 83 | 83 / 77 / 52 / 25 | 66 / 86 / 69 / 1 | 62 / 55 / 87 / 89 | 58 / 86 / 82 / 76 | 72 / 35 / 51 / 80 |
+| that object's distance minus the lead's: median (p10, p90) m | +0.26 (-1.14, +1.31) | +0.29 (-0.41, +0.82) | +0.45 (-0.53, +1.16) | +0.14 (-3.64, +2.15) | +0.31 (-0.64, +2.17) | +0.26 (-0.97, +1.04) |
+| unphysical 1 s windows a minute, all distances: that object / the lead (unread / read as a blend) | 2.3 / 4.0 / 2.8 | 1.6 / 3.3 / 2.8 | 1.5 / 5.2 / 5.3 | 1.7 / 5.9 / 4.1 | 3.2 / 8.2 / 6.5 | 2.6 / 5.6 / 4.3 |
+| the object at the lead's place changes its id while the lead keeps its own, a minute | 0.6 | 1.9 | 1.3 | 3.3 | 0.9 | 0.0 |
+
+On the recorded drives themselves (what the car did, road frames with `leads[0]` at p >= 0.9 within 40 m; the lane's
+drive review): driving, the tracker has the lead's object in 97 to 99 % of the frames by day in every band, 76 to
+96 % at dusk, and in the rain at night 95 / 79 / 55 / 96 % (within 8 / 8-15 / 15-25 / 25-40 m); standing behind a
+lead within 8 m 82 % by day, 65 % at dusk, 88 % in the rain, and at 8-15 m in the rain 0 of 249 frames (the stand of
+21:00). The detector's boxes a frame: 4.2 by day, 0.9 at dusk, 0.6 in the rain.
+
+So the tracker's object is the steadier distance where it exists (half to a third of the lead's unphysical windows),
+it exists for about seven tenths of the lead's time, and it does not keep one identity under one lead (one to three
+changes a minute where the object layer has 0.2 to 0.6). A lead drawn from it today would trade the distance's steps
+for identity flips and a hand-over every few seconds, and at 21:00 it would have had nothing. **Decision: the shown
+lead stays the object layer's, with `leads[0]` read as a blend (the cause of the steps, removed where it arises);
+the tracker's object stays the marked companion.** What stage 2 needs first, in this order: one identity for the
+vehicle ahead in the tracker (the id changes above; `lane/objlayer` measured 6 against 1 then), the low-score list
+continuing an object the detector loses in rain (`in_low`: at 21:00 the lead's box was there at 0.1 to 0.33), and a
+hand-over rule that keeps the lead's id when the object behind it changes. Then the lead is the tracker's object
+with the road model's (read as a blend) as the fall-back under the same id; not before.
+
+**A camera that moves** (found in the review, not solved). At 21:08:53 to 21:08:57 on 1 December the camera's mount
+tilted down by 4.8 degrees while driving (the bonnet rises 80 rows in the picture; the horizon goes from row 380 to
+row 298). The calibration in use kept the old pitch until 21:09:31 (the online calibration then says +0.0632 rad for
+-0.0202, with 5 blocks). In between the lead's box (score 0.85) had its bottom above the stated horizon:
+`core/roadusers.py` gives such a box no range, the radar box takes no detection of it (the camera's counter of
+detections takes 3 in 33 s), and the tracker lists no object from 21:09:03 to 21:09:31 while following a car 17 to 21 m ahead
+at 14 m/s. The tracker's own pitch bias ran to -3.4 degrees within 5 s (stated prior 0.6 degrees) and could not help,
+since the boxes never reached it. Nothing here bounds or reports a pitch that leaves its prior by five sigma.
