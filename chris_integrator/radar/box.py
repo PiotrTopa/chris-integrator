@@ -459,6 +459,7 @@ class Radar:
         p, x, y, v, sx, sy, sv = ld.get("prob"), first("x"), first("y"), first("v"), first("x_std"), first("y_std"), first("v_std")
         if not _fin(p) or p < c["lead_prob"] or x is None or v is None or sx is None or sv is None:
             return
+        x_raw = x
         x += c["lead_off_m"]
         if not 0.5 < x <= c["lead_max_m"]:
             return
@@ -472,10 +473,18 @@ class Radar:
         if not _fin(vm):
             return
         y = y or 0.0
+        blend = 0.0
+        if c["lead_blend_m"] > 0.0:                      # the reported distance is a blend with the no-lead answer
+            k = (1.0 - min(p, 1.0)) / p
+            gap = min(max(c["lead_blend_m"] + c["lead_blend_s"] * abs(vm) - x_raw, 0.0), c["lead_blend_gap_rel"] * x_raw)
+            blend = k * max(c["lead_blend_std_m"], c["lead_blend_std_rel"] * gap)
+            x = max(x - k * gap, 0.5 * x)
         r, az, rr = math.hypot(x, y), math.atan2(-y, x), v - vm          # (the road model's y is right)
         if c["lead_v_bias"] > 0.0 and v > 0.3:           # of a lead that drives it under-reads the opening (measured)
             rr += min(c["lead_v_bias_max"], c["lead_v_bias"] * v)
         sr = max(c["lead_x_floor"], c["lead_x_k"] * sx)
+        if blend:
+            sr = math.hypot(sr, blend)
         sl = max(c["lead_y_std"], sy or 0.0)
         sw = math.hypot(max(c["lead_v_floor"], c["lead_v_k"] * sv), c["lead_v_rel"] * x)
         dt = min(max(t - last, 0.05), 10.0) if last is not None else 10.0

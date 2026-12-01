@@ -486,6 +486,149 @@ validity and sources.
 0.3 s is applied with the track retrodicted to the scan's time by its own velocity (one-step retrodiction);
 older scans are dropped and counted.
 
+## 6a. The road model's lead distance is a blend (lane LEADHOLD, 2026-12-01)
+
+The owner's note of 1 December 2026, 21:00, night, rain: "standing, car leading went from 20 to 10 to 20 with no
+changes". The recording (`20261201-205214`): the car stands first at a red light before a zebra crossing from
+20:59:30 to 21:00:40, a car with its brake lamps on stands beyond the crossing (15 to 20 m by its width in the
+picture and by the ground row of its wheels; it drives off at 21:00:27), and the shown lead reads 9, 12, 15, 19,
+then 10 within a frame, 12, 9, 16, 21, 25 m. The detector has no box of it above its threshold (0.1 to 0.33 on the
+low-score list) and the tracker no object: the shown lead is the road model's `leads[0]` through this layer's filter.
+
+**What the witness does.** `leads[0]` is not two answers. Its distance follows its probability:
+
+| | measured |
+|---|---|
+| the 71 s of that stand, 861 frames, `prob` 0.3 to 1.0 | the distance against the probability: correlation -0.97; x = p 8.9 m + (1 - p) 40.9 m leaves 1.75 m rms of a spread of 6.9 m. At p > 0.95 it reads 9.1 m (sigma 1.2), at 0.5-0.7 22.8 m (sigma 7.7), at 0.3-0.5 26.6 m (sigma 8.5); with no lead at all (p < 0.3, after the car has left) 27 m, sigma 8 |
+| every stand of 8 s and more on the recordings of 22 November to 1 December in which the probability varies (36 stands where the probability varies) | the correlation is negative in 34, below -0.6 in 23; the fitted d agrees with what it reads at p > 0.95 (4.1 / 4.8, 10.1 / 9.5, 5.7 / 5.8, 3.4 / 3.4, 8.9 / 9.1 m); the fitted D0 is 10 to 46 m (median 22) |
+| an unsure frame (p 0.4-0.9) against the sure ones (p >= 0.95) within half a second, 763 frames, standing and driving | it is the farther one in 0.74 to 1.00 of the cases; D0 = x_sure + (x - x_sure) / (1 - p): 18 m (lead within 8 m) and 38 m (8-15 m) at rest, 13-24 m at walking pace, 46 m at 5-10 m/s, 90-98 m at 10-20 m/s: two to four times a near lead's distance, and it grows with the car's speed |
+
+So the network reports **x = p d + (1 - p) D0**: its hypothesis' distance d mixed with what it says when there is no
+lead (D0), by its own probability, and its stated sigma likewise. A lead it is half sure of reads half way to
+D0. The vehicle at 21:00 is one hypothesis at 8 to 9 m whose probability flickers between 0.4 and 1.0 within a
+second (rain drops, the lamps' glare): that is the "20, 10, 20".
+
+**Why the layer followed** (`sources/camera_lead.py`). A frame of p >= 0.5 is a measurement of the distance with
+sigma 0.4 x the stated one (2.8 m at a stated 7), each frame a new one: sixteen frames a second average that down
+to 0.7 m. The gate that sends a frame to "another hypothesis" is four of those sigmas (11 m), so no blended frame
+ever is one. In the standing regime the distance walks by rx dt / stand_tau^2 with rx the frame's own (large)
+variance, which keeps the gain up. And a hypothesis that does persist at another distance moves the track there
+under its id when its speed agrees (`relocated`): the step from 18.1 to 9.9 m at 21:00:19. Each rule was measured
+on sure frames (L14, L27, L29); none knew that an unsure frame's distance is not the vehicle's.
+
+**What is built** (keys of `lead` in `integrator.json` / `lead.json`; all off in the code: with `blend_far_m` unset
+and `x_tau_s` unset the layer is what it was, bit for bit):
+
+* **`blend_far_m`** (m; D0 at rest. D0 = `blend_far_m` + `blend_far_s` (4.5 s) x the car's speed, D0 - x no more
+  than `blend_gap_rel` (2) x the distance). `CameraLeadModel._deblend`: a frame is read as
+  d = x - w (1 - p) / p (D0 - x), with w rising from 0 at p = `blend_unsure` (0.6) to 1 at `blend_sure` (0.85):
+  the relation is measured where the network is fairly sure, and of a frame it is not sure of nothing is taken
+  out. What is not known of d is an error that **lasts** (D0 is the scene's, not the frame's):
+  (1 - p) / p x the larger of `blend_far_std_m` (10 m) and `blend_far_std_rel` (0.5) x (D0 - x), plus all of the
+  part not taken out. `_update_x`: a frame leaves the track knowing the distance no better than that (it is taken
+  with the variance R P / (P - R), as the tracker takes the lead: docs/RADAR.md section 13), and **does not touch
+  a track that knows it better**. The same for the speed (`blend_v_std`, 1 m/s x (1 - p) / p). The gate reads the
+  frame with that error in, the track's first covariance has it, and the standing walk is that of a sure frame
+  (`blend_stand_walk_rel`, 5 % of the distance).
+* **What an unsure frame is evidence of.** A frame the track learnt nothing from says `evidence: "weak"` where its
+  probability is under `blend_sure`; one under `acquire_prob` (0.5) that the track learnt nothing from is no
+  evidence that the lead is there: the track coasts on it as on no frame (0.6 s, 2.5 s standing) and is lost. The
+  lead that left at 21:00:27 is let go at 21:00:30; unread, the far answer was followed out to 27 m as a lead that
+  pulls away, for 5 s more.
+* **Identity.** With the blend read, a persisting other hypothesis moves the track under its id only by as much as
+  a camera's own range error can be (`blend_relocate_m` 2 m, `blend_relocate_rel` 20 %), never while the car
+  stands; beyond that it is another object with a new id. While the car stands the other hypothesis must last
+  `stand_change_confirm_s` (1.5 s) instead of the 0.15 s a cut-in gets on the road: nothing can have moved there
+  that fast, and nothing is in a hurry.
+* **`x_tau_s`** (s; measured, not proposed). The sure frames' own distance error lives about a second (section 13
+  of docs/RADAR.md); with this a frame is taken as dt / x_tau_s of a new one.
+
+The tracker's lead return has the same reading as `lead_blend_m` (`radar/box.py` `_on_lead`; docs/RADAR.md section
+14). The simulator: `VisionSim(lead_blend=True | {...})` (`sim/sensors.py` `LeadBlend`, `LEAD_BLEND`) gives the
+lead that structure: a probability held high or low for a part of a second to seconds, the distance and the stated
+sigma mixed with a far answer by it. Off, the stream is what it was. Tests: `tests/test_lead_blend.py` (off; the
+simulator; a standing lead reads 10 to 25 m unread and 9.5 to 10.4 m read, one id, no step, a stated sigma that
+is larger while the witness is unsure; a sure lead as before; a lead that drives off is followed; another vehicle
+while both stand is another object after 1.5 s and never in between; a lead the model no longer believes in is let
+go; closing on a standing lead the distance is not read long; the radar box's return; the simulator's `queue_creep`
+through the whole estimator with the road model as the only witness, against the truth: the median error 0.83 ->
+0.50 m and 1.27 -> 0.29 m (seeds 1, 2), its ninth decile 3.5 -> 2.0 and 3.9 -> 1.0 m, the 1 s windows in which the
+shown distance moves 1.5 m more than the lead does 96 -> 12 and 73 -> 14).
+
+**Measured** (all sixteen recordings through the whole stack with the phone's knobs, `tools`: scratch
+`leadhold/tools/replay.sh`, `jumps.py`, `evclass.py`, `lag.py`). The measure: over every window of 1 s inside one
+lead id, r = d(t + 1) - d(t) - the integral of the lead's own relative speed; the window is **unphysical** when
+|r| > max(1.5 m, 10 % of d) (1.5 m is what 3 m/s^2 of relative acceleration that the speed does not yet show adds
+in a second); overlapping windows are one event. Leads within 30 m:
+
+| leads within 30 m (16 recordings; min: minutes with a lead) | unread: standing | read (`blend_far_m` 30): standing | unread: driving | read: driving |
+|---|---|---|---|---|
+| day (12 sessions, two without a lead) | 69 events in 29.9 min: 2.31 a minute | 22 in 27.5: 0.80 | 161 in 25.7: 6.26 | 136 in 24.9: 5.47 |
+| dusk / night, 1 December 17:50 | 8 in 3.1: 2.58 | 4 in 2.7: 1.47 | 94 in 9.5: 9.94 | 73 in 9.7: 7.50 |
+| night, 27 November | 6 in 2.8: 2.17 | 4 in 1.5: 2.73 | 23 in 3.1: 7.47 | 24 in 3.1: 7.65 |
+| night and rain, 1 December 20:52 | 14 in 3.8: 3.68 | 3 in 3.5: 0.85 | 23 in 3.0: 7.76 | 22 in 2.9: 7.61 |
+| all | 97 in 39.5: **2.45** | 33 in 35.2: **0.94** | 301 in 41.2: **7.30** | 255 in 40.6: **6.28** |
+| ... beyond twice the filter's own stated sigma, a minute | 4.22 | 2.65 | 14.33 | 13.24 |
+| rms of r (m) | 0.78 | 0.56 | 1.37 | 1.11 |
+| changes of the lead's id, a minute | 0.03 | 0.00 | 0.24 | 0.64 |
+| stands of 5 s and more behind a standing lead: the range of the shown distance | 64 stands: median 0.8 m, ninth decile 7.4 m, over 3 m in 17 | 61: 0.6 m, 4.7 m, over 3 m in 9 (each one way: a track started far that comes in) | | |
+| a lead is shown, share of the road frames | 58.7 % | 53.5 % | | |
+
+By what the witness did in the window (`evclass.py`), standing: its probability under 0.6 in the window 58 -> 10,
+0.6 to 0.9 14 -> 1, a start or a relocation in the window 20 -> 20. The two windows of the owner's note, second by
+second (the range of the shown distance within the second, its stated sigma; t track, c coast, w weak):
+
+| 1 December | unread | read | `leads[0]`: distance, probability |
+|---|---|---|---|
+| 21:00:12 | 9.1-9.4 +-1.9 t | 7.5-8.0 +-1.8 t | 7.0-12.2, 0.84-1.00 |
+| 21:00:13 | 9.3-10.5 +-2.8 t | 7.5 +-3.1 t | 9.4-23.8, 0.54-0.95 |
+| 21:00:14 | 10.5-11.8 +-4.2 t | 7.5-7.6 +-4.4 tw | 10.4-23.4, 0.54-0.95 |
+| 21:00:15 | 12.2-13.4 +-5.2 t | 7.6-7.7 +-5.0 tw | 10.5-26.5, 0.41-0.91 |
+| 21:00:16 | 13.7-16.6 +-5.9 t | 7.6-7.7 +-5.7 tw | 9.1-26.6, 0.53-0.94 |
+| 21:00:17 | 17.1-20.2 +-6.8 t | 7.7 +-6.2 tw | 10.7-26.5, 0.47-0.93 |
+| 21:00:18 | 18.3-20.8 +-6.2 t | 7.7-8.0 +-5.7 t | 9.7-25.1, 0.51-0.95 |
+| 21:00:19 | 9.9-18.0 +-2.5 t (`relocated`) | 8.1 +-4.4 tw | 9.9-23.7, 0.56-0.94 |
+| 21:00:20 | 11.4-12.9 +-2.7 t | 8.1 +-3.5 tw | 9.7-20.7, 0.66-0.93 |
+| 21:00:22 | 10.5-11.2 +-2.4 t | 7.6-8.1 +-2.1 tw | 7.7-16.4, 0.77-0.98 |
+| 21:00:24 | 9.5-11.1 +-2.4 t | 7.8 +-2.4 tw | 8.2-17.8, 0.65-0.98 |
+| 21:00:26 | 12.3-15.2 +-6.3 t | 8.0-8.1 +-4.0 c | 20.2-27.0, 0.36-0.63 |
+| 21:00:28 | 19.6-22.2 +-7.5 c | 8.3-8.5 +-4.4 c | 25.5-29.3, 0.27-0.41 |
+| 21:00:30 | 25.9-27.5 +-7.7 t | no lead | 22.7-30.1, 0.34-0.53 |
+| 20:55:49 | 10.5-14.1 +-7.3 t | 6.3-6.4 +-6.5 tw | 13.2-17.9, 0.31-0.76 |
+| 20:55:53 | 11.7-13.2 +-7.0 t | 6.6 +-6.9 tw | 8.4-16.2, 0.59-0.85 |
+| 20:55:56 | 9.2-11.5 +-6.8 t | 6.3-6.7 +-6.7 t | 6.8-17.5, 0.60-0.94 |
+| 20:55:58 | 13.4-17.0 +-7.4 t | 6.5-6.6 +-7.4 tw | 13.2-22.1, 0.48-0.80 |
+| 20:55:59 | 7.5-17.4 +-2.6 t (`relocated`) | 6.6-7.7 +-5.6 t | 7.2-20.9, 0.65-0.96 |
+| 20:56:03 | 10.8-16.6 +-7.4 t | 7.2 +-6.7 tw | 11.2-21.8, 0.30-0.89 |
+| 20:56:08 | 11.9-16.9 +-8.0 t | 7.2-7.3 +-7.5 tw | 15.0-20.8, 0.34-0.74 |
+| 20:56:11 | 10.9-12.8 +-6.2 t | 7.4 +-6.0 tw | 8.8-19.2, 0.47-0.88 |
+
+Over the whole stand of 20:59:30 to 21:00:30 the read lead goes 10.0 m (as the car stops), 12.0 m by 20:59:52 (the
+track's own speed of 0.1 to 0.2 m/s, which the unsure frames' speeds feed: 2 m in 20 s), 8.5 m by 20:59:58 as the
+network is sure again, then 7.5 to 8.3 m; unread it reads 10, 24, 9, 20, 10, 27 m. The alerts are the radar's and
+do not read this layer: the said episodes of the replay are the same 72 with and without.
+
+What is left while standing is about 20 events in the second after a track starts or is found again (a track started
+from unsure frames starts far and comes in as sure frames arrive: one way, once) and 10 with the witness under 0.6.
+While driving the events are another matter: of the 255, 149 have a sure witness throughout (the network's own
+distance moves by more than its own speed says, within its stated error, and the filter follows it, or the lead
+accelerates and the track's speed lags), 43 are starts. `x_tau_s` halves them (0.5 s: 136; 1 s: 113) at the price
+of a track that is further from the sure witness of the same frame (rms 0.73 -> 0.92 -> 1.03 m; while closing
+faster than 2 m/s 1.27 -> 1.59 -> 1.83 m; unread base 0.65 / 1.17 m): without a reference that is not the witness
+itself it is not known which is nearer the truth, so it is not proposed.
+
+Against the sure witness of the same frame (p >= 0.97, within 30 m) the read track is 0.03 m nearer in the median
+(p10 -0.58, p90 +0.28; unread -0.01, -0.46, +0.36); while closing faster than 2 m/s 0.13 m nearer (p90 +0.55 m
+far, unread +0.87): it does not read long where that matters.
+
+**Not solved.** At 21:00 the read lead holds 7.5 to 8.3 m (stated +-1.4 m while the network is sure, +-4 to 6 m
+while it is not) where the car stands at 15 to 20 m: the network's hypothesis itself is wrong there, sure of it at
+p 0.98 with a stated 1.2 m, and nothing in `leads[0]` says so. The second witness would be the detector's box (its
+width puts the car at 17 to 20 m), which is under its threshold in that rain (`in_low` is not on, and a low box
+starts no object). And at 20:56 (first at a junction, cross traffic) there is no lead at all: the model names the
+crossing vehicles at 7 to 10 m with p up to 0.95, and the lead shown is steady (6.3 to 7.4 m, +-6 m, `weak`) where
+none should be shown.
+
 ## 7. Extensibility: what "adding a sensor" is
 
 A file in `chris_integrator/sources/` (or outside the package) that defines:
