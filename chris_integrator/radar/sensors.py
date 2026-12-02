@@ -196,6 +196,20 @@ CAMERA_CFG = dict(
     # the box's centre and height
     bearing_rel=0.11, bearing_floor_deg=0.15,   # centre: share of the box width + floor
     height_std_px=3.6, height_std_rel=0.05,     # height: px + share of it (top and bottom edge together)
+    # mount: the camera's pitch as followed, where the calibration in use is behind (docs/RADAR.md, section 15;
+    # radar/box.py `_mount_ego`, `_mount_boxes`). Off: the calibration message's pitch, as it was. On: (a) the
+    # estimator's residual of the mount's pitch (`ego_state.calibration.vision`: the direction of travel in the
+    # camera's frame against the calibration in use), once it is known to mount_known_deg and is mount_min_deg or
+    # more, is added to the calibration's pitch: the boxes' ground angles, the views' fields and the pose head's
+    # points are then the radar's own, from the box edges; (b) while the estimator says the camera may have moved and
+    # does not know by how much (its `handled` / `pitch_steps` counters, the state `pitch_changed`), the whole
+    # first-list vehicle boxes say it: the angle below the horizon their bottom edge would have for a vehicle of the
+    # kind's height at the range its box height gives (and at the road model's lead's range, where the lead lies in
+    # the box), against the angle it has: the median of mount_box_n such boxes or more within mount_box_s, taken when
+    # it is mount_min_deg or more (stated to mount_box_std_deg). A change of the pitch in use by more than 0.2
+    # degrees takes what the tracker had learnt of the pitch's error back by as much and opens it
+    mount=False, mount_min_deg=1.5, mount_known_deg=0.6, mount_box_n=4, mount_box_s=4.0, mount_box_std_deg=1.0,
+    mount_box_h_px=24.0,
 )
 
 

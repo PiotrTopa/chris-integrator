@@ -388,13 +388,36 @@ CFG = dict(
     #                  lead_blend_std_rel x (D0 - x) more in its sigma (at lead_prob 0.9, 10 m, at rest: 2 m, 1.1 m)
     #                  D0 - x no more than lead_blend_gap_rel x the distance
     lead_blend_m=0.0, lead_blend_s=4.5, lead_blend_std_m=10.0, lead_blend_std_rel=0.5, lead_blend_gap_rel=2.0,
+    # ---- a weak detector: night, rain, drops on the glass (docs/RADAR.md, section 15). Each off: with all of them off
+    # the tracker is what it was, bit for bit ----
+    # low_hold: a box of the low-score list (`objects_low`) continues an object that the first list has settled, and
+    # does nothing else. It is taken (with its sloppier edges: low_px, low_rel) by a confirmed object whose story has
+    # low_hold_hits first-list boxes, the last no longer ago than low_hold_s (or, low_hold_lead_s > 0, that the road
+    # model's lead / a range sensor has placed within that time); it takes the scan's miss back and adds nothing to
+    # the existence, counts as no sighting towards anything, starts nothing; a scan with a box in neither list costs
+    # what a miss costs without the low list (`in_low` charges more). A low box that lies in a first-list box of
+    # its scan, or holds one, by low_hold_dup of the smaller's area is that box again and is not read
+    low_hold=False, low_hold_s=5.0, low_hold_hits=3, low_hold_lead_s=1.0, low_hold_dup=0.5,
+    # lead_hold: a confirmed object that the road model's lead (a range sensor) has placed within lead_hold_s: a
+    # camera scan without its box costs lead_hold_k of a miss (0: nothing: another reader of the same picture sees the
+    # vehicle), and the unseen clock (seen_max_s) runs from that return while the object's last box of either list is
+    # no older than lead_hold_max_s. Nothing is added to the existence, nothing is started or confirmed by it
+    lead_hold=False, lead_hold_s=0.6, lead_hold_k=0.0, lead_hold_max_s=10.0,
+    # pd_yield: what a scan without an object's box tells against it follows the detector's yield, per view of the
+    # camera, as the road model's lead shows it (radar/box.py `_yield`: of the scans in which the lead, at lead_prob
+    # or more, lies in the view, the share with a first-list box at its place; followed with pd_yield_gain per such
+    # scan, forgotten towards "as the model says" within pd_yield_forget_s without one). The miss's share of p_d is
+    # that share over pd_yield_ref (the share by day: 0.96-0.99), never under pd_yield_min, never over 1
+    pd_yield=False, pd_yield_gain=0.08, pd_yield_ref=0.9, pd_yield_min=0.15, pd_yield_forget_s=30.0,
 )
 _XC_END = 105                    # the scan's xcfg up to the scale rates' baselines (chris_native.c XC_GHYP)
+_XC_WEAK = 106                   # ... up to the weak detector's constants (chris_native.c XC_LHOLD)
 _NOEV = (0.0, 0.0, math.nan, 0.0, math.nan, math.nan, 0.0)      # a detection the evidence does not read
 _NOEV_LOW = _NOEV[:6] + (1.0,)
 _IN_KNOBS = ("in_flags", "in_box_occl", "in_low", "in_app", "in_reid", "in_lamp_colour", "in_lamp_size", "in_width", "in_scale",
              "sil_bearing", "row_ctx", "det_chain", "in_pose_gn", "in_pose_gc", "in_pose_yaw", "pd_learn", "exist_shared",
-             "scale_iter", "scale_seed", "scale_exact", "near_axis", "see_through", "gate_hyp", "sil_near")
+             "scale_iter", "scale_seed", "scale_exact", "near_axis", "see_through", "gate_hyp", "sil_near",
+             "low_hold", "lead_hold", "pd_yield")
 _RANGE_KNOBS = ("scale_iter", "scale_seed", "scale_exact", "near_axis", "sil_near")
 _SPREV = 8                       # scale-rate baselines of one scan whose far end's pose is given (chris_native.c RSPREV)
 _POSE_KNOBS = ("in_pose_gn", "in_pose_gc", "in_pose_yaw")
@@ -762,7 +785,8 @@ class Tracker:
             st = self._xstatic = (
                 ((2.0 if c["flags_far_bearing"] else 1.0) if c["in_flags"] else 0.0, 1.0 if c["in_box_occl"] else 0.0,
                  c["box_occl_margin"],
-                 1.0 if c["in_low"] else 0.0, 0.0 if c["low_runs_only"] else c["low_p"], c["low_p_run"], c["low_run_s"]),
+                 1.0 if c["in_low"] and not c["low_hold"] else 0.0, 0.0 if c["low_runs_only"] else c["low_p"], c["low_p_run"],
+                 c["low_run_s"]),
                 (-1.0 if dark is None else float(dark), c["app_bound"][0], c["app_bound"][1], c["app_gain"], c["app_y_day"],
                  c["app_y_night"]),
                 (1.0 if c["in_lamp_colour"] else 0.0, math.radians(c["lamp_colour_deg"]), 1.0 if c["in_lamp_size"] else 0.0,
@@ -1002,6 +1026,12 @@ class Tracker:
                 xcfg = xcfg + (float(len(tail) // 4),) + tuple(tail)
         if xcfg is not None and c["gate_hyp"] > 0.0:
             xcfg = xcfg + (0.0,) * (_XC_END - len(xcfg)) + (float(c["gate_hyp"]),)
+        if xcfg is not None and (c["low_hold"] or c["lead_hold"] or c["pd_yield"]):
+            # a weak detector (docs/RADAR.md, section 15): the low list as a continuation, the lead's hold, the yield
+            xcfg = xcfg + (0.0,) * (_XC_WEAK - len(xcfg)) + (
+                1.0 if c["low_hold"] else 0.0, c["low_hold_s"], float(c["low_hold_hits"]), c["low_hold_lead_s"],
+                1.0 if c["lead_hold"] else 0.0, c["lead_hold_s"], c["lead_hold_k"],
+                float(getattr(sensor, "miss_share", 1.0)) if c["pd_yield"] else 0.0)
         cam = sensor.kind == "camera_boxes"
         ev = cam and (c["see_through"] or c["pd_cut"])
         lasts = ()
@@ -1059,7 +1089,7 @@ class Tracker:
             hit.append(o)
         st["assigned"] += len(hit)
         kept = hit
-        if xcfg is not None and c["in_low"]:
+        if xcfg is not None and (c["in_low"] or c["low_hold"]):
             # the low-score boxes no object took, per scan, followed over time: the low list's own "something else"
             nlow = sum(1 for d in dets if (d.get("attrs") or {}).get("low"))
             took = sum(1 for _, j in hits if (dets[j].get("attrs") or {}).get("low"))
@@ -1396,10 +1426,18 @@ class Tracker:
         scan = T if self.t is None else min(T, self.t)
         self._snap = None
         lasts = [max(o.last_seen.values()) for o in self.objects]
+        holds = None                                     # (the unseen clock of an object the lead holds: `lead_hold`)
         if self._lead_src:
             # (an object lives by the sensors that look at objects: the road model's lead places it and no more)
             ls = self._lead_src
             lasts = [max((t for k, t in o.last_seen.items() if k not in ls), default=o.t0) for o in self.objects]
+            if c["lead_hold"]:
+                # a settled object the lead has placed: unseen since that return, for lead_hold_max_s after its last
+                # box at most (docs/RADAR.md, section 15)
+                hm = c["lead_hold_max_s"]
+                holds = [last if o.state == "tentative" else
+                         max(last, max((t for k, t in o.last_seen.items() if k in ls and t - last <= hm), default=last))
+                         for o, last in zip(self.objects, lasts)]
         if c["swept"] and pose is not None and self.objects:
             self._swept(T, pose, lasts)
         slots, tb, rec = self.looked()
@@ -1408,7 +1446,8 @@ class Tracker:
         sn = ([], [], [])                                # ... of the objects that stay
         delete_exist, view_gap, seen_max = c["delete_exist"], c["view_gap_s"], c["seen_max_s"]   # (out of the loop)
         swept_drop = c["swept_drop"] if c["swept"] else 2.0
-        for o, (p_st, finite, _, sd, rng), s, r, m, last in zip(self.objects, life, slots, tb, rec, lasts):
+        for o, (p_st, finite, _, sd, rng), s, r, m, last, hold in zip(self.objects, life, slots, tb, rec, lasts,
+                                                                      lasts if holds is None else holds):
             exist, cover, hidden, hits = r[OT_PE], r[OT_COVER], r[OT_HIDDEN], int(m[M_HITS])
             if exist < delete_exist or not finite or o.swept >= swept_drop:
                 continue
@@ -1416,7 +1455,7 @@ class Tracker:
                 # a sensor is looking at where it should be: it lives by being seen
                 # (the time it was hidden behind another object does not count: nothing was to be seen)
                 hid = hidden > last
-                if T - max(last, hidden) > max(o.coast_s, seen_max):
+                if T - max(hold, hidden) > max(o.coast_s, seen_max):
                     continue
                 # (a member of a queue hidden by the queue itself is kept as long as a remembered object)
                 if hid and (T - last > (c["memory_s"] if o.grp_kind == "queue" else c["hidden_s"])

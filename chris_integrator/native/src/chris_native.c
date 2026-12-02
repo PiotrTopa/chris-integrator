@@ -7465,7 +7465,16 @@ enum { XC_FLAGS, XC_BOXOCC, XC_BOXOCC_M,
        /* the gate per hypothesis (docs/RADAR.md, section 12): a detection outside the gate of the object as a whole
         * (but within this many gates of it) is inside where it is inside the gate of one of its hypotheses; 0: the
         * object as a whole only, as it was */
-       XC_GHYP = XC_SPT + 4 * RSPREV, RXCFG };
+       XC_GHYP = XC_SPT + 4 * RSPREV,
+       /* a weak detector (docs/RADAR.md, section 15). XC_LHOLD: a box of the low-score list continues an object that
+        * is settled on first-list boxes and nothing else (this leaf has XC_LHOLD_HITS of them, the last no longer ago
+        * than XC_LHOLD_S, or a range sensor / the road model's lead has placed the object within XC_LHOLD_LEAD_S): it
+        * is taken with its sloppy edges, takes the scan's miss back and adds nothing; a scan with a box in neither
+        * list costs what a miss costs without the low list. XC_LEADH: a settled object that a range sensor / the
+        * road model's lead has placed within XC_LEADH_S: a scan without its box costs XC_LEADH_K of a miss (the
+        * vehicle is seen in the same picture by another reader of it). XC_PDY: what a miss costs follows the
+        * detector's yield in this view as measured against the road model's lead (the miss's share of p_d; 0: all) */
+       XC_LHOLD, XC_LHOLD_S, XC_LHOLD_HITS, XC_LHOLD_LEAD_S, XC_LEADH, XC_LEADH_S, XC_LEADH_K, XC_PDY, RXCFG };
 /* a row's second memory (Hyp.Y; made when a scan first asks for the chain or the pose head): the detect / miss
  * chain per view of the camera (two views: the view's key, the probability that the detector has lost the object,
  * the time of that), when the row last took a ground point of the pose head, when a heading; the log odds that the
@@ -9690,9 +9699,10 @@ static void r_cell_centre(const double *row, const RSens *sen, const double *pos
 }
 
 /* ---- one scan ---- */
-#define HTI 11                   /* a participating object: dt, sa, sp (the car's movement over dt: along, heading),
+#define HTI 12                   /* a participating object: dt, sa, sp (the car's movement over dt: along, heading),
                                     kin[4], vehicle (-1, 0, 1), id, settled (confirmed or coast: 1), consider (1: its
-                                    moving hypotheses hold its size and angle offset against a camera's boxes) */
+                                    moving hypotheses hold its size and angle offset against a camera's boxes), when
+                                    a sensor that measures range last placed it (ROT_RANGE) */
 
 /* a leaf one scan on: a new row under it with its numbers at the scan's time (the story "not reported"), the
  * step written down for the smoother. -1: no free row. */
@@ -10240,6 +10250,7 @@ typedef struct {
     int nocc;
     RXc *xc;                         /* the detector's further inputs, or NULL */
     double *lpdlo;                   /* per leaf: the probability of a box in the low-score list */
+    double *lpm;                     /* per leaf: what a scan without its box tells against it (the miss's p) */
     double *lvis, *lhpx;             /* per leaf: the share of it the sensor can see, its box height as predicted (px) */
     int32_t *prim0;                  /* per participating object: its primary before the scan */
     double *pdl_w;                   /* the view's learnt chance of a box to write to (Hyp.pdl), or NULL */
@@ -10519,7 +10530,33 @@ static void h_ratios(Scan *s)
         double r = sigm(M[M_L]);
         s->lnr[a] = log(pymax(r, 1e-300));
         s->lmiss[a] = log(pymax(1.0 - r * pd, 1e-12));
-        double pdlo = 0.0;
+        double pdlo = 0.0, pm = pd;
+        int weak = s->xc != NULL && s->sen.type == SEN_CAMERA &&
+                   (s->xc->c[XC_LHOLD] != 0.0 || s->xc->c[XC_LEADH] != 0.0 || s->xc->c[XC_PDY] > 0.0);
+        if (weak) {
+            /* a weak detector (docs/RADAR.md, section 15): what a scan without the object's box tells against it.
+             * The detector's yield in this view as followed; nothing more than XC_LEADH_K of it for a settled object
+             * that the road model's lead (a range sensor) has just placed */
+            const double *c = s->xc->c;
+            if (c[XC_PDY] > 0.0)
+                pm *= pymin(c[XC_PDY], 1.0);
+            if (c[XC_LEADH] != 0.0 && ti[9] != 0.0 && s->t - ti[11] <= c[XC_LEADH_S] && s->t >= ti[11])
+                pm *= pymin(pymax(c[XC_LEADH_K], 0.0), 1.0);
+            s->lmiss[a] = log(pymax(1.0 - r * pm, 1e-12));
+        }
+        if (weak && s->xc->c[XC_LHOLD] != 0.0) {
+            /* the low-score list continues what the first list has settled: the leaf's own first-list boxes, the
+             * last of them fresh (or the object placed by the lead a moment ago). The low list's share of what the
+             * first list leaves as with XC_LOW; "in neither list" is the plain miss */
+            const double *c = s->xc->c;
+            double q = s->lcov[a] > 0.0 ? vis : 0.0, k = 0.0;
+            if (ti[9] != 0.0 && M[M_HITS] >= c[XC_LHOLD_HITS] &&
+                (s->t - M[M_BOXT] <= c[XC_LHOLD_S] || (s->t - ti[11] <= c[XC_LHOLD_LEAD_S] && s->t >= ti[11])))
+                k = s->t - M[M_BOXT] <= c[XC_LOW_RUN_S] ? c[XC_LOW_PRUN] : c[XC_LOW_P];
+            pdlo = pymax(0.0, k * (q - pd));
+            if (s->xb != NULL)
+                s->xb[a].klo = k;
+        } else
         if (s->xc != NULL && s->xc->c[XC_LOW] != 0.0 && s->sen.type == SEN_CAMERA) {
             /* A visible object is in the first list (pd), in the low-score list (pdlo) or in neither. Of what the
              * first list leaves the low list holds a share: more inside a run of misses of an object the first list
@@ -10532,8 +10569,10 @@ static void h_ratios(Scan *s)
             s->lmiss[a] = log(pymax(1.0 - r * (pd + pdlo), 1e-12));
             if (s->xb != NULL)
                 s->xb[a].klo = k;
+            pm = pd + pdlo;
         }
         s->lpdlo[a] = pdlo;
+        s->lpm[a] = pm;
         s->as.bx = NULL;
         if (s->xb != NULL && s->xb[a].on) {
             s->xb[a].psen = psen;
@@ -10825,7 +10864,8 @@ static int32_t h_detchild(Scan *s, int a, int j)
     } else if (low) {
         /* a box of the low-score list: it takes back the miss and adds the least a detection adds (it must not
          * confirm anything: no sighting counted, no score, no box remembered as a feature) */
-        M[M_L] = pymax(-12.0, pymin(12.0, M[M_L] + pymin(dl, log(1.5))));
+        if (!(s->xc != NULL && s->xc->c[XC_LHOLD] != 0.0))   /* (XC_LHOLD: the miss taken back, no more) */
+            M[M_L] = pymax(-12.0, pymin(12.0, M[M_L] + pymin(dl, log(1.5))));
     } else {
         M[M_L] = pymax(-12.0, pymin(12.0, M[M_L] + dl + d[D_SCORE]));
         M[M_HITS] += 1.0;
@@ -11224,7 +11264,7 @@ static int scan_core(Hyp *H, Scan *sc, Py_ssize_t cap, const Py_ssize_t *th, Py_
         double *mem = (double *)ar_get(&sc->ar, (size_t)(5 * nm + 1) * sizeof(double));
         sc->lrow = (int32_t *)ar_get(&sc->ar, 2 * nlz * sizeof(int32_t));
         sc->lk = (int *)ar_get(&sc->ar, nlz * sizeof(int));
-        sc->lpd = (double *)ar_get(&sc->ar, 7 * nlz * sizeof(double));
+        sc->lpd = (double *)ar_get(&sc->ar, 8 * nlz * sizeof(double));
         sc->prim0 = (int32_t *)ar_get(&sc->ar, (size_t)(n + 1) * sizeof(int32_t));
         sc->lr = (double *)ar_get(&sc->ar, nlz * ndz * sizeof(double));
         sc->missidx = (int32_t *)ar_get(&sc->ar, (size_t)cap * sizeof(int32_t));
@@ -11246,6 +11286,7 @@ static int scan_core(Hyp *H, Scan *sc, Py_ssize_t cap, const Py_ssize_t *th, Py_
         sc->lpdlo = sc->lnr + nlz;
         sc->lvis = sc->lpdlo + nlz;
         sc->lhpx = sc->lvis + nlz;
+        sc->lpm = sc->lhpx + nlz;
         sc->as.xc = sc->xc;
         if (sc->xc != NULL) {
             if (H->X == NULL && (H->X = (double *)PyMem_Calloc((size_t)H->cap * RXW, sizeof(double))) == NULL) {
@@ -11482,7 +11523,7 @@ static int scan_core(Hyp *H, Scan *sc, Py_ssize_t cap, const Py_ssize_t *th, Py_
             sc->mark[sc->lrow[a]] = 0;
             if (sc->lpd[a] > 0.0 && sc->sen.type != SEN_LEAD)   /* (the road model's lead names one vehicle: of the
                                                                   * others it says nothing) */
-                sc->A[(Py_ssize_t)sc->lrow[a] * RROW + RO_M + M_L] += log(pymax(1.0 - (sc->lpd[a] + sc->lpdlo[a]), 1e-3));
+                sc->A[(Py_ssize_t)sc->lrow[a] * RROW + RO_M + M_L] += log(pymax(1.0 - sc->lpm[a], 1e-3));
         }
         /* a detection no object could have given starts one by itself */
         for (int j = 0; j < nd; j++) {
@@ -12934,6 +12975,7 @@ static PyObject *hyp_cycle(PyObject *self, PyObject *args)
                 o[10] = 0.0;
             else
                 o[10] = ccfg[3] != 0.0 ? 2.0 : 1.0;
+            o[11] = T[ROT_RANGE];
             part[n] = h;
             pos[n] = i;
             n++;
