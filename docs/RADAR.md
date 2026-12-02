@@ -1910,6 +1910,48 @@ vehicle 17 m ahead at 3 m/s, 41 s old), 10:19:17 (a lorry 1.6 s old, 17 m ahead 
 (which ten of the car's episodes it called arguable) are not in its files; "the other 19" is every episode outside
 the four named classes and the car park.
 
+### The simulator's half (`sim/roaduser_sim.py`)
+* `scale_cover` (a DetectorSim parameter, None by default: the stream is what it was). With `visible_boxes`, a box
+  covered by this share (0.15) or more carries a scale rate also beyond `scale_occ_max`, and its patch is the part in
+  view: half the logarithm of the visible box's area, a chain of its own, restarted where the part changes by more
+  than `scale_cover_step` between passes. Standing cars of `parked_pass`, flagged covered: the ninth decile of the
+  error +33 % of the rate, rms 48 % (as stated without it: +2 %, 3 %); it is harsher than the car's detector on the
+  boxes it does NOT flag (covered by a roadside thing: 7 to 12 % beyond 3 sigma for the drives' 3.4 %).
+* `YOUNG_SCENARIOS` (not in the lists the other tools walk): `parked_pass` (14 m/s between rows parked nose to
+  tail), `overtake_alongside` (slower vehicles passed in the right lane on a right-hand bend, leaving the picture at
+  its edge), `oncoming_queue` (a creeping queue in the oncoming lane, each vehicle half behind the one before).
+
+`tools/alert_truth.py`, the phone's configuration as the base against the base + `scale_occ` 0.5 + `swept_cut` 0.05,
+paired over the same runs (+- the bootstrap's 1 sigma); the false list is the six streets, the pedestrian controls,
+the three scenarios above, `cut_in` and `pull_out`:
+
+| stream | false episodes | by scenario | conflicts warned; lost / gained / later / earlier |
+|---|---|---|---|
+| `detin_pose` with the scale rate, `scale_cover` 0.15, the lead as measured; seeds 1-6 (234 runs) | 121 -> 109 (-12 +- 5.7) | `parked_pass` 22 -> 17, `parked_street` 21 -> 16, `overtake_alongside` 16 -> 14, `oncoming_queue` 1 -> 0, `pull_out` 6 -> 4, `slow_lead` 11 -> 10, `curve_parked` 24 -> 28, the others as they were | 39 -> 39 of 72; 0 / 0 / 1 (`ped_early_13`: 0.61 -> 0.53 s before contact) / 2 (1.01 -> 1.53, 2.81 -> 2.88 s) |
+| `detin_pose_scale+lead` (no `scale_cover`: a covered box's rate is the thing's own, or absent); seeds 1-3 (156 runs) | 54 -> 53 (-1 +- 5.4) | | 42 -> 43; 0 / 1 / 4 (0.91 -> 0.82, 3.25 -> 2.22, 3.05 -> 2.88, 2.99 -> 2.91 s) / 0 |
+
+The true and arguable episodes of the streets (closing on `slow_lead`'s lead, `pull_out`'s car, `stopped_brake_14`)
+are first said at the same frames in 13 of 15 runs; one second episode of a run is not said and two runs gain one.
+The second row is the knob's price where the detector's rate of a covered box IS the thing's: a stopped car on a
+bend, half behind a parked one, is warned of up to a second later (3.25 -> 2.22 s before contact). On the car that
+rate is the one measured above. The tracker alone (`tools/radar_trace.py`, the first stream, seeds 1-3 by day),
+from an object's birth to its verdict "moving", for objects on actors that move: `cut_in` 0.98 s (ninth decile
+4.67 s) -> the same, `oncoming` 0.88 (1.70) -> the same, `junction` 0.82 -> 0.89 s (3 objects), `parked_pass`'s lead
+1.40 -> 1.25 s; confirmed objects under 3 s old on standing actors put out with more than 3 m/s: `parked_pass`
+9.5 % -> 7.4 %, `oncoming` 3.6 % -> 2.7 %, `pull_out` 8.4 % -> 2.2 %.
+
+**Last week's six sessions** (`/home/piotr/rs-rec-20261127`, no flags' effect known beforehand; one re-run each):
+said episodes 36 -> 31. The seven true or arguable ones of docs/DESIGN.md 17.3 are all said, six at the same message
+and 15:41:33 0.10 s earlier. Not said with the knobs: 11:51:39, 11:54:03, 15:21:51, 15:29:22, 15:39:28, 15:40:32,
+15:42:45, 15:59:11 (none of them among the seven; not read frame by frame). New: 15:42:33 (an object 3 m ahead, 1 m
+to the left, 7 s old), 15:50:00 (14 m ahead in the lane, 1.3 s old), 27 Nov 20:31:00 (7 m ahead in the lane, 37 s
+old): the last two are in the car's lane and were not read on the frames.
+
+**Cost** (`tools/cost_bench.py run`, the P52, the radar per road frame, both knobs on against off with `swept`):
+`sim1` 1.27-1.28 -> 1.32-1.36 ms (two alternating pairs), `sim2` 1.15 -> 1.44 and `bench` 0.098 -> 0.115 ms (one
+pair each on a loaded machine: not separated from the load). `swept_cut` is one pose look-up and one call per
+unseen settled object and message, over all its rows. Not measured on the phone.
+
 ### Not solved, and why
 * **A young object without flags**: 17:58:30 is a parked car at night boxed four times in 2 s with no scale rate; its
   four ranges (48 +- 9, 37 +- 6, 28 +- 4, 17 +- 2 m) are a standing thing's, and "it stands" still falls to 0.08: its
