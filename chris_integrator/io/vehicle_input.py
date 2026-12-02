@@ -22,7 +22,7 @@ reference camera, x forward, y to the left: a sensor's mount is given relative t
 import math
 
 NS = 1e9
-API_VERSION, API_MINOR = 1, 1
+API_VERSION, API_MINOR = 1, 2
 QUALITIES = ("good", "uncalibrated", "unverified", "invalid")
 USABLE = ("good", "uncalibrated")      # acted on; `unverified` is reported only, `invalid` is absent
 TURN_SIGNALS = ("off", "left", "right", "both")
@@ -33,7 +33,7 @@ FIXES = ("none", "2d", "3d", "dgps", "rtk", "dr")
 SENSOR_KINDS = ("radar", "lidar", "ultrasonic", "camera", "other")
 OBJECT_CLASSES = ("car", "truck", "motorcycle", "bicycle", "pedestrian", "unknown")
 MAX_OBJECTS = 256
-TYPES = ("gnss", "motion", "reset", "controls", "body", "vehicle", "objects")
+TYPES = ("gnss", "motion", "reset", "controls", "body", "vehicle", "objects", "powertrain")
 
 # signal -> spec: ("num", lo, hi) | ("bool",) | ("enum", values) | ("wheels",)
 MOTION = {
@@ -45,6 +45,7 @@ MOTION = {
     "steering_wheel_deg": ("num", -1500.0, 1500.0),
     "accel_long_mps2": ("num", -30.0, 30.0),
     "accel_lat_mps2": ("num", -30.0, 30.0),
+    "speed_display_mps": ("num", 0.0, 120.0),       # 1.2: what the speedometer shows (the driver's own reading)
 }
 CONTROLS = {
     "turn_signal": ("enum", TURN_SIGNALS),
@@ -67,11 +68,23 @@ BODY = {
     "outside_temp_c": ("num", -60.0, 70.0),
     "door_open": ("bool",),
 }
-GROUPS = {"motion": MOTION, "controls": CONTROLS, "body": BODY}
+# 1.2: what the drive train is doing (a hybrid's answer to the pedal depends on it); read by the driver log only
+POWERTRAIN = {
+    "engine_on": ("bool",),
+    "engine_rpm": ("num", 0.0, 10000.0),
+    "ev_mode": ("bool",),
+    "soc": ("num", 0.0, 1.0),
+    "hv_power_kw": ("num", -200.0, 200.0),
+}
+GROUPS = {"motion": MOTION, "controls": CONTROLS, "body": BODY, "powertrain": POWERTRAIN}
+# Signals added after 1.1: they appear in the `vehicle` topic only once a feeder has sent them (a feeder that does
+# not know them leaves the topic exactly as it was).
+EXTENSIONS = frozenset(POWERTRAIN) | {"speed_display_mps"}
 GROUP_OF = {k: g for g, spec in GROUPS.items() for k in spec}
 # A signal older than this is reported as null (unknown).
-HOLD_S = {"motion": 1.5, "controls": 3.0, "body": 15.0}
-SIGNALS = {"motion": sorted(MOTION) + ["turn_signal"], "controls": sorted(CONTROLS), "body": sorted(BODY)}
+HOLD_S = {"motion": 1.5, "controls": 3.0, "body": 15.0, "powertrain": 3.0}
+SIGNALS = {"motion": sorted(MOTION) + ["turn_signal"], "controls": sorted(CONTROLS), "body": sorted(BODY),
+           "powertrain": sorted(POWERTRAIN)}
 
 DESCRIPTION_NUM = {
     "wheelbase_m": (1.0, 8.0), "track_m": (0.8, 3.0), "track_front_m": (0.8, 3.0), "steering_ratio": (5.0, 40.0),
@@ -245,7 +258,7 @@ def is_synthetic(tag):
 
 
 def hello(now_ns=None):
-    """The reply to a feeder's hello (and the greeting on connect): vehicle input API 1.1."""
+    """The reply to a feeder's hello (and the greeting on connect): vehicle input API 1.2."""
     h = {"type": "hello", "api": API_VERSION, "minor": API_MINOR, "server": "chris-integrator", "accepts": list(TYPES),
          "signals": {k: list(v) for k, v in SIGNALS.items()}, "clock": "CLOCK_MONOTONIC"}
     if now_ns is not None:
@@ -380,6 +393,8 @@ class VehicleStore:
         fresh = False
         for name, g in GROUP_OF.items():
             s = self.sig.get(name)
+            if s is None and name in EXTENSIONS:
+                continue
             val = None
             if s is not None:
                 age = (now_ns - s[1]) / NS
@@ -401,6 +416,8 @@ class VehicleStore:
                "present": fresh, "motion": mo, "controls": groups["controls"], "body": groups["body"],
                "signals": signals, "sensors": sensors, "description": desc, "calibration": calibration,
                "feeders": feeders or []}
+        if groups["powertrain"]:
+            out["powertrain"] = groups["powertrain"]
         if extra:
             out.update(extra)
         return out

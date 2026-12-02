@@ -95,8 +95,8 @@ class Validation(unittest.TestCase):
     def test_hello(self):
         h = hello(5)
         self.assertEqual((h["type"], h["api"], h["minor"], h["server"], h["clock"], h["now_mono_ns"]),
-                         ("hello", 1, 1, "chris-integrator", "CLOCK_MONOTONIC", 5))
-        self.assertEqual(h["accepts"], ["gnss", "motion", "reset", "controls", "body", "vehicle", "objects"])
+                         ("hello", 1, 2, "chris-integrator", "CLOCK_MONOTONIC", 5))
+        self.assertEqual(h["accepts"], ["gnss", "motion", "reset", "controls", "body", "vehicle", "objects", "powertrain"])
         self.assertEqual(list(TYPES), h["accepts"])
         self.assertIn("accel_long_mps2", h["signals"]["motion"])
         self.assertIn("turn_signal", h["signals"]["motion"])

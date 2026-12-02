@@ -1,0 +1,2 @@
+{"t":1.5,"kind":"brake_on","v":10.0,"a_long":0.25,"lead_vrel":-1.0,"lead":true,"lead_d":25.5}
+{"t":3.0,"kind":"brake_off","v":7.0,"dur_s":1.5,"a_min":0.25}

@@ -166,8 +166,8 @@ class CarFeederAgainstTheIntegrator(unittest.TestCase):
     def test_1_client_hello_acceptance_and_error_replies(self):
         c = self.r["client"]
         self.assertTrue(c["sent_ok"])
-        self.assertEqual((c["server"]["server"], c["server"]["api"], c["server"]["minor"]), ("chris-integrator", 1, 1))
-        self.assertEqual(c["accepts"], ["gnss", "motion", "reset", "controls", "body", "vehicle", "objects"])
+        self.assertEqual((c["server"]["server"], c["server"]["api"], c["server"]["minor"]), ("chris-integrator", 1, 2))
+        self.assertEqual(c["accepts"], ["gnss", "motion", "reset", "controls", "body", "vehicle", "objects", "powertrain"])
         self.assertEqual([(e["line"], e["reason"]) for e in c["errors"]],
                          [(3, "speed_mps out of range"), (4, "brake must be true or false")])   # line 1: its hello
         self.assertEqual((c["errors_total"], c["dropped"]), (2, 0))
