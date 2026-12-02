@@ -1785,3 +1785,226 @@ row 298). The calibration in use kept the old pitch until 21:09:31 (the online c
 detections takes 3 in 33 s), and the tracker lists no object from 21:09:03 to 21:09:31 while following a car 17 to 21 m ahead
 at 14 m/s. The tracker's own pitch bias ran to -3.4 degrees within 5 s (stated prior 0.6 degrees) and could not help,
 since the boxes never reached it. Nothing here bounds or reports a pitch that leaves its prior by five sigma.
+
+## 15. A weak detector: night, rain, drops on the glass; a camera that moves (lane RAINLOW, 2026-12-02)
+
+Section 14 ended at two findings of the night ride of 1 December (20:52 to 21:12, rain, drops): the tracker had no
+object for the car ahead while standing behind it, and none for half a minute after the camera's mount tilted. Four
+knobs, all **off by default** (with them off every scan and every message is the base's, bit for bit: the goldens,
+and both trees on the three captures of tools/cost_bench.py): `low_hold`, `lead_hold`, `pd_yield` of `radar.tracker`
+(`tracker.CFG`; native `XC_LHOLD` on) and `mount` of `radar.camera` (`sensors.CAMERA_CFG`; Python, `radar/box.py`).
+
+### What the detector gives in rain, measured
+
+Against the road model's lead at a probability of 0.9 or more (the lead's direction inside a vehicle box, a fifth of
+its width to spare, the box 0.4 to 2.5 times as wide as a car is there), per pass of the detector (both views; scratch
+`rainlow/tools/yield_.py`, `lowstat.py`):
+
+| | 1 Dec 20:52 night, rain | 1 Dec 17:50 dusk, rain | 27 Nov 20:26 night | 1 Dec 10:01 day |
+|---|---|---|---|---|
+| first-list boxes a pass / low-list boxes a pass | 0.59 / 1.08 | 0.86 / 2.05 | 0.70 / 1.18 | 4.18 / 5.05 |
+| the lead in the first list: standing, within 8 m / 8-15 m | 0.53 / 0.11 | 0.42 / - | 0.66 / - | 0.98 / - |
+| ... driving, within 8 / 8-15 / 15-25 / 25-40 m | 0.79 / 0.53 / 0.79 / 0.52 | 0.56 / 0.60 / 0.54 / 0.50 | 0.70 / 0.66 / 0.37 / 0.02 | 0.97 / 0.96 / 0.99 / 0.97 |
+| of the first list's misses, in the low list (same bands, standing then driving) | 0.51 / 0.30; 0.46 / 0.39 / 0.46 / 0.33 | 0.55; 0.45 / 0.42 / 0.33 / 0.37 | 0.35; 0.54 / 0.31 / 0.28 / 0.26 | (few misses) |
+| low-list scores on the lead (first list missed): p10 / p50 / p90 | 0.12 / 0.19 / 0.35 | 0.12 / 0.21 / 0.35 | 0.11 / 0.19 / 0.36 | |
+| low boxes that are a first-list box of the pass again | 13 % | 7 % | 16 % | 27 % |
+| low boxes on nothing while driving: alone in their place / in a chain of 4 passes or more at one picture place | 83 % / 9 % | 82 % / 9 % | 81 % / 18 % | 79 % / 13 % |
+| first-list boxes with a lamp pair | 66 % | 66 % | 62 % | 50 % |
+| longest time without a box of either list on a lead that stays | 7.7 s | 3.2 s | 3.6 s | 0.8 s |
+
+What it says. (1) By day the lead is boxed in 0.96 to 0.99 of the passes; in rain in about half of them, in runs: at
+21:00 the car ahead (13 m, beyond a zebra crossing) had a first-list box 12 times in 35 s, 4 to 12 s apart, and the zoom
+view gave nothing of it at all. (2) The sensor's model (p_d 0.55, 0.22 for a box cut at the bottom of the view) is not
+far off the long-run share in rain; what it lacks is the runs: twenty passes without a box cost an object its
+existence within 5 s (object 426, 3.5 m ahead, 20:59:00: the windscreen's drops lit by its brake lights, no box of
+either list for 20 s, the road model sure of it at 1.00 throughout). (3) The low list has a third to a half of what
+the first list misses of the lead, and its boxes on nothing do not stay: four in five are alone in their place, so a
+box of the low list at the place of an object that is known is mostly that object's. (4) A lamp pair comes only inside a
+first-list box (0 of 4540 low boxes carry one): as a witness for a low box the detector does not send it. (5) `env`
+called this ride's weather `clear` in 68 % of its messages, and the vehicle feed has no wiper or rain signal: the
+scene's state is not to be had from there; the detector's yield against the lead is.
+
+`in_low` as built (section 8) on these rides: the stand of 21:00 0 % -> 0-2 %, standing within 8 m at dusk 61 -> 84 %
+(it charges a pass with a box in neither list more than a miss, and in rain that is a third to a half of the passes).
+
+### What is built
+
+* **`low_hold`** (native `h_ratios`, `h_detchild`; `radar/box.py` `on_road_users`, `_dup`). A box of the low-score
+  list **continues** an object that the first list has settled, and does nothing else. It is taken, with its sloppier
+  edges, by a confirmed object whose story has `low_hold_hits` (3) first-list boxes, the last no older than
+  `low_hold_s` (5 s: one more `seen_max_s`), or that the road model's lead has placed within `low_hold_lead_s` (1 s).
+  It takes the scan's miss back and adds nothing to the existence; it counts as no sighting (the object is put out as
+  `coast` after `low_coast` of them), teaches no size, weighs no motion hypothesis, starts nothing, confirms nothing.
+  A pass with a box in neither list costs the plain miss. A low box that lies in a first-list box of its pass, or holds
+  one, by `low_hold_dup` (half) of the smaller's area is that box again and is not read. (Against `in_low`: no
+  existence from low boxes, nothing for tentative objects, no dearer miss.)
+* **`lead_hold`** (native `h_ratios`; `Tracker.manage`). A confirmed object that the road model's lead (any sensor
+  that measures range) has placed within `lead_hold_s` (0.6 s): a camera pass without its box costs `lead_hold_k`
+  (0) of a miss, and the unseen clock (`seen_max_s`) runs from that return while the object's last box of either list
+  is no older than `lead_hold_max_s` (10 s: the longest gap measured on a lead that stays is 7.7 s). The lead is
+  another reader of the same picture: it says the miss is the detector's. It still adds nothing to the existence,
+  counts as no sighting, starts and confirms nothing; an object so held is `coast`, with `lead` in `seen`.
+* **`pd_yield`** (`radar/box.py` `_yield`, `_lead_seen`; native `XC_PDY`). What a miss costs follows the detector's
+  yield per view, measured as above against the lead on the fly (gain `pd_yield_gain` 0.08 a pass with a lead,
+  forgotten towards the model's within `pd_yield_forget_s` 30 s without one): the miss's p_d is taken with the share
+  over `pd_yield_ref` (0.9: the day's 0.96 to 0.99 leave it at 1), never under `pd_yield_min` (0.15). Only the miss:
+  what a box is worth against "a new object" is as it was. The radar message's `sensors.cam.yield` has the shares.
+* **`mount`** (`radar/box.py` `_mount_ego`, `_mount_boxes`, `_mount_set`, `_mount_step`, `_mount_calib`, `_own_range`).
+  The pitch in use follows the mount where the calibration is behind. (a) The estimator has had the answer all along:
+  `ego_state.calibration.vision.dpitch`, the direction of travel in the camera's frame against the calibration in use
+  (sources/vision.py). On 1 December it read +0.0847 +- 0.0027 rad 1.6 s after the car drove off, 42 s before the
+  online calibration applied +0.0834. Known to `mount_known_deg` (0.6) and `mount_min_deg` (1.5) or more, it is added
+  to the calibration's pitch: the boxes' ground angles, the views' fields and the pose head's points are then the
+  radar's own, from the box edges (a box above the stated horizon is no longer dropped by `core/roadusers.project`'s
+  word). (b) While the estimator says the camera may have moved and does not know by how much (its `handled` /
+  `pitch_steps` counters, the state `pitch_changed`; while the car stands it cannot know), the boxes say it: a whole
+  first-list vehicle box's bottom edge has, for a vehicle of its kind's height at the range its box height gives (and
+  at the lead's range where the lead lies in the box), a known angle below the horizon; the median of `mount_box_n`
+  (4) such boxes within `mount_box_s` against the pitch in use is taken when it is `mount_min_deg` or more. The
+  estimator's `handled` is a false alarm nearly always (189 times on sixteen recorded rides, 170 of them on two rides
+  with the estimator's mount state `unknown`; one was a camera that moved): then the boxes agree with the calibration
+  and nothing changes. (c) A change of the pitch in use by more than 0.2 degrees takes what
+  the tracker had learnt of the pitch's error back by as much (no further than to none) and opens it; a calibration
+  that comes to within half of `mount_min_deg` of the pitch in use is the pitch in use from then on, without a step.
+  The radar message's `sensors.cam.mount` says the pitch in use, who said it, and the steps.
+
+Not built, and why. **A low box that starts an object with a witness** (the lead at its place, persistence with a
+consistent scale rate or vector): after the three holds the lead's gaps of 1.5 s or more that are left are one of
+1.6 s on the rain ride and, at dusk (3 s or more), 19 s of objects never born and 17 s lost; a birth from the low
+list is where objects that are not there would come from, and that need does not pay for it yet. **Lamp pairs as existence evidence**: the detector sends a pair only
+inside a first-list box. **The road model's "no lead" as evidence against an object in the path**: it would end the
+5 s an object outlives a car that has driven off (below); it is a decision about absence and is left to the decision
+layer's owner. `det_chain`, `pd_learn`, `pd_cut` were not re-measured on these rides.
+
+The simulator: the detector parameter `rain` (`roaduser_sim.DET_RAIN`, `RAIN`; the presets take `+rain`:
+`detin_pose_scale+rain+lead`) is a night detector with the measured yield: the lead in the first list in 0.40 to 0.51
+of the passes within 15 m and 0.77 to 0.80 beyond, the low list with 0.30 to 0.46 of the misses, a box cut at the
+bottom of its view at 0.95 / 0.25 of the chance (wide / zoom view), outages of 3 to 15 s per near vehicle 0.6 times a
+minute with a low box in 0.12 of their passes, 1.9 low boxes a pass of which 1.1 on nothing. The world option
+`pitch_step` (s into the run, degrees down) moves the true camera and the road model's pose with it; the calibration
+message stays. Off, both streams are what they were, draw for draw.
+
+Tests: `tests/test_radar_weak.py` (fixtures at the radar box for each knob: what it holds, what it adds (nothing), its
+bounds, that it starts and confirms nothing; the tilted camera with and without the estimator's word, the false
+alarm, the calibration catching up; the simulator's options off and on). `tests/test_radar_stale.py::Layout` pins
+where the scan's constants end (`XC_LHOLD` = 106, eight more).
+
+### Measured on the recordings
+
+Each ride replayed through the whole stack with the phone's knobs (one sample each; `rainlow/tools/cover.py`,
+`held.py`, `saidcmp.py`). "The lead has an object": road frames with `leads[0]` at 0.9 or more, a listed object within
+1.5 m beside and max(2 m, 20 %) along.
+
+| the lead has an object, before -> with the four knobs | standing, within 8 m | standing, 8-15 m | driving, within 8 m | 8-15 m | 15-25 m | 25-40 m |
+|---|---|---|---|---|---|---|
+| 1 Dec 20:52 night, rain | 88 -> 100 % | 0 -> 81 % (92 % within 5 m) | 94 -> 98 % | 78 -> 95 % | 54 -> 97 % | 95 -> 95 % |
+| 1 Dec 17:50 dusk, rain | 61 -> 86 % | (12 frames) | 71 -> 90 % | 96 -> 96 % | 90 -> 89 % | 90 -> 89 % |
+| 27 Nov 20:26 night | 67 -> 84 % | | 86 -> 92 % | 94 -> 94 % | 85 -> 85 % | 6 -> 7 % |
+| 27 Nov 19:57 night (short) | 47 -> 53 % | | 22 -> 21 % | | | 0 -> 4 % |
+| 1 Dec 10:01 day | 81 -> 93 % | (21 frames) | 83 -> 84 % | 97 -> 96 % | 99 -> 99 % | 97 -> 97 % |
+
+By knob, night and rain (standing within 8 m / standing 8-15 m / driving 8-15 m / driving 15-25 m): base 88 / 0 / 78 /
+54; `low_hold` 93 / 4 / 78 / 55; `lead_hold` 92 / 0 / 79 / 62; both 99 / 7 / 96 / 64; with `pd_yield` 100 / 81 / 96 /
+64; `mount` alone 88 / 0 / 78 / 96. Dusk, standing within 8 m: 61; `low_hold` 84, `lead_hold` 76, `pd_yield` 65, all
+86. The stand of 21:00 needs all three: the low list is the only box most of the time, the lead is under 0.9 for half
+of it, and the zoom view's misses alone would end the object.
+
+| what could be false, before -> after | night, rain | dusk, rain | 27 Nov 20:26 | 27 Nov 19:57 | day |
+|---|---|---|---|---|---|
+| listed object-seconds | 628 -> 786 | 1366 -> 1490 | 504 -> 535 | 126 -> 152 | 3778 -> 3807 |
+| objects started | 83 -> 89 | 133 -> 131 | 35 -> 36 | 20 -> 22 | 678 -> 683 |
+| listed without a first-list box for over 1 s: at the lead / elsewhere within 40 m (s) | 22 -> 47 / 29 -> 53 | 67 -> 94 / 95 -> 104 | 12 -> 20 / 59 -> 85 | 1 -> 2 / 15 -> 20 | 10 -> 2 / 86 -> 96 |
+| ... stretches of 3 s or more elsewhere | 2 -> 2 | 8 -> 6 | 6 -> 10 | 1 -> 2 | 3 -> 7 |
+| an object in the corridor while the road model says no lead (s) | 8.8 -> 9.3 | 12.3 -> 11.9 | 14.2 -> 15.3 | 0.4 -> 1.2 | 22.5 -> 23.8 |
+| said `obstacle_ahead` episodes (shadow) | 4 -> 4 (the same) | 9 -> 9 (8 the same) | 2 -> 2 | 0 -> 0 | 21 -> 22 (19 the same) |
+| ... said time (s) | 7.4 -> 6.7 | 15.6 -> 15.3 | 3.7 -> 3.3 | | 60.3 -> 59.2 |
+
+The episodes said in one run only (dusk 18:12:21 against 17:58:56; day 10:12:57, 10:17:53 against 10:03:50, 10:14:37,
+10:21:54) were all said on the car's own run too: what one re-run differs from another by. The three rain episodes
+that were objects that are not there (21:09:57, 21:10:10, 21:10:26) are said as before; `mount` alone leaves 21:10:10
+out. Looked at in the frames: 12 of the 27 stretches of 3 s or more held elsewhere (those nearest the path): 8 a
+vehicle at the place, 3 behind the vehicle ahead where the frame cannot show them (queues), 1 a parked car at a
+doubtful range; none with no vehicle. The two of the rain ride are the car of 21:00 itself while the lead was under
+0.9. **The price that is real**: an object held on low boxes outlives its car by `seen_max_s`: at 21:00:25 the car
+drove off, the object stood on until 21:00:29.9 with an existence of 1.00 (the misses are cheap by then). The base
+does the same after a first-list box; the low list makes it happen where the base had no object at all.
+
+The stand of 21:00 (the car ahead about 13 m by its box width, 15 to 20 m by the picture; the lead's stated distance
+8 to 13 m; base: no object from 20:59:05 to 21:00:35): with the knobs object 1079 from 20:59:57 on, `coast` at 8.0 to
+10.4 m, `confirmed` in the seconds with a first-list box (21:00:10, :17, :20), through 14 s in which the lead was under
+0.9, until 21:00:29. Before 20:59:57 the object of the car's approach is still lost (20:59:28 to :40: 12 s without a
+first-list box, the lead at 0.5 to 0.7: neither hold applies), and is born again from the first-list boxes of 20:59:52
+to :57.
+
+The camera's step (21:08:41.7, the car at rest; frames with a lead between 21:08:42 and 21:09:32): the lead at 15 to
+25 m has an object in 21 % -> 99 % of them, one identity (1220) from the stand through 20 m at 14 m/s. The estimator's
+`handled` opens the question at 21:08:41.9; the boxes say +3.55 degrees at 21:08:42.8 (the online calibration's
+later word: +3.62); the estimator's residual takes over at 21:08:49.4 (+3.74, then 3.54 to 3.70); at 21:09:31.7 the
+calibration arrives and the radar's own pitch retires without a step. The tracker's own pitch error stays within 0.25
+degrees (base: -3.4). On the day and dusk rides `mount` never engages and the said episodes are the base's.
+
+What roadsense's online calibration should change (`modeld/calibrator.cc`, read only): it needs `min_blocks` (5) x
+`block` (100) accepted samples after a move, accepted only from 6.7 m/s: 500 samples from 21:08:53 = 38 s, and before
+that its "moved" test needs ten blocks in all. A sample-level step test would have had it in 2 s: the open block's
+running median against the estimate, by more than `moved` (1.5 degrees) with a small scatter over 20 to 30 samples, at
+a lower speed gate (3 m/s) for this test only; then drop the old blocks, apply the open block's median as a
+provisional value and say so in `calib.online` (a state `moved`, the provisional pitch and its spread), so that every
+consumer of `calib` (the lights' distances, the lanes, the view) is right at once and not only the radar.
+
+### Measured on the simulator
+
+The whole stack, alerts in shadow, paired over the same runs (tools/alert_truth.py `cmp`; +- the bootstrap over seeds):
+
+| | false episodes (streets) | false on other things (conflicts) | conflicts warned | warnings lost / gained / later / earlier |
+|---|---|---|---|---|
+| rain preset, night (71 runs): the three tracker knobs + `mount` | 22 -> 19 (-3 +- 2.2) | 9 -> 9 | 20 -> 20 of 36 | 0 / 0 / 2 / 4 |
+| dry stream, day and night (142 runs): the same | 56 -> 54 (-2 +- 3.4) | 21 -> 21 | 42 -> 44 of 72 | 0 / 2 / 2 / 2 |
+| pitch step of 4.8 degrees at 12 s (96 runs): `mount` alone | 1 -> 1 | 14 -> 14 | 33 -> 38 of 72 | 0 / 5 / 0 / 0 |
+| ... all four | 1 -> 1 | 14 -> 16 (+2 +- 1.8) | 33 -> 39 | 1 / 7 / 2 / 1 |
+
+The tracker alone (`sim.radar_score`, 11 scenarios x seeds 1-3; the three tracker knobs and `mount` against the phone's):
+
+| | id switches | confirmed share | held share | never confirmed (actors) | fragments | standing called moving |
+|---|---|---|---|---|---|---|
+| rain preset, night (33 runs) | 51 -> 51 | 0.116 -> 0.140 | 0.376 -> 0.390 | 731 -> 700 | 584 -> 605 | (moving called standing 0.75 -> 0.77) |
+| dry stream, day and night (66 runs) | 128 -> 115 | 0.125 -> 0.163 | 0.381 -> 0.402 | 1384 -> 1355 | 1237 -> 1230 | (moving called standing 2.41 -> 1.58) |
+
+No row is worse beyond what the seeds differ by; the gain the recordings show (an object for the vehicle ahead) is
+the confirmed share here. Confirmed objects on nothing (clutter) are not counted apart by this tool: what the
+simulator says of objects that are not there is the false episodes above.
+
+### Cost
+
+This laptop, tools/cost_bench.py, three repeats, ms per road frame (whole stack / the radar plug-in). Knobs off, base
+tree against this one on the real capture, two runs each: 3.24, 3.21 / 0.42, 0.37 against 3.25, 3.23 / 0.40, 0.37
+(outputs identical). The night ride in rain with the phone's knobs against the four knobs added: 4.75 / 0.87 -> 4.92 /
+0.88 (the low list's boxes become detections: 1.1 a pass). The day ride (5 low boxes a pass) was measured while other
+jobs ran on the machine and its runs differ by more than the knobs could (7.9, 7.5 / 2.07, 1.44 before; 7.7, 5.7 /
+1.62, 1.10 after): **not resolved**; `in_low` cost 0.14 ms a scan on the simulator's busier low list (section 8) and
+`low_hold` makes the same detections. Not measured on the phone.
+
+### Proposed for the car, and what is not solved
+
+In the phone's `radar.json`: **`"tracker": {..., "low_hold": true, "lead_hold": true, "pd_yield": true}`** and
+**`"camera": {"mount": true}`**; the detector's low list is already sent. `mount` stands by itself (it changes nothing
+until a pitch residual of 1.5 degrees is known or the boxes show one after the estimator's alarm) and can go first.
+The three tracker knobs belong together for a stand in rain.
+
+Not solved, and why:
+
+* **An object held on low boxes outlives its vehicle by `seen_max_s`** (5 s; 21:00:25). The road model's "no lead"
+  would end it; so would the low list's own silence if its rate on a known object were trusted (in rain it is in a
+  third to a half of the passes: five silent passes say little).
+* **A lead lost before the stand** (20:59:28 to :40, 12 s without a first-list box while the lead was unsure) and
+  **objects never born** (dusk: 19 s in gaps of 3 s or more): a birth from the low list with a witness, not built.
+* **The lead's distance in rain** is itself off (8 to 9 m stated for a car at 13 m or more at 21:00; the held object
+  stands at 8.0 to 10.4 m): `lead_hold` holds the existence, the place is the lead's and the low boxes'.
+* **A camera that moves while driving with no vehicle in view, before the estimator's test fires**, and **yaw**: the
+  estimator's mount model is "pitch (yaw fixed)"; only the pitch is followed.
+* `road_users.range_m` (the estimator's annotation, the view's road users) and every other reader of `calib` keep
+  the calibration's pitch until roadsense applies its own: the radar alone is corrected here.
+* **`see_through` (section 12) ends the object of a vehicle 4 m ahead in rain**: at dusk, 17:55:50, the lead's object
+  goes from an existence of 1.00 to gone in 3 s while the lead is at 1.00 and its own boxes come in half the passes
+  (boxes of its parts read as things beyond it). With `see_through` off beside the four knobs the dusk ride's
+  standing within 8 m is 94 % for 86 %, with one more said episode (17:56:27, 1.0 s). Not changed here.
+* The yield table and the proposal rest on one night ride and one dusk ride in rain, each replayed once.

@@ -526,6 +526,31 @@ DET_NIGHT = dict(
     emb_level=-1.5,          # A: a dark scene (Y ~ 35)
 )
 
+# Night and rain, drops on the glass: the detector as it was on the recorded rides of 1 December 2026 (docs/RADAR.md,
+# section 15; M = measured there against the road model's lead at a probability of 0.9 or more, A = assumed). Taken with
+# the parameter `rain` (True, or a dict of RAIN overrides; the preset names take "+rain": "detin_pose_scale+rain"): the
+# DET_RAIN entries replace the night's where the caller has not given them, and the `rain` dict adds what the night's
+# model has no word for. Off (the default) nothing of it is read and the stream is what it was, draw for draw.
+DET_RAIN = dict(
+    p_miss=0.22, miss_run=4.0,     # M: the lead in the first list in 0.53-0.79 of the passes while driving (0.97-0.99 by
+                                   # day), in runs: 4-12 s between two first-list boxes of a lead that stands
+    score=(0.55, 0.14),            # M: first-list scores on the lead 0.41-0.59 where the day has 0.8
+    p_low_run=0.45, p_low_draw=0.4,  # M: of the first list's misses of the lead the low list has 0.30-0.55
+    low_clutter=0.9, low_clutter_fixed=0.1,   # M: 1.08 low boxes a pass (2.05 at dusk), 5 % of them on the lead, 13 % a
+                                   # first-list box again; 9 % of those on nothing recur at one place for 4 passes or more
+    p_low_beside=0.15,
+)
+RAIN = dict(
+    # a box that reaches the bottom of its view (a vehicle nearer than the view's first ground point), per view: the
+    # chance of a first-list box as a share of the night's (M: the zoom view gives next to nothing of a vehicle within
+    # 15 m; the wide view 0.53 of a lead that stands within 8 m, 0.11 at 8-15 m)
+    cut=(0.95, 0.25),
+    # outages: per actor within near_m, out_per_min times a minute the detector loses it altogether for out_s (drops
+    # lit by its brake lights: 20 s without a box of either list 3.5 m behind a car, 20:59:00; A: rate and spread),
+    # in which the low list has it with p_low_out per pass (M: 5 passes of 85)
+    near_m=20.0, out_per_min=0.6, out_s=(3.0, 15.0), p_low_out=0.12,
+)
+
 # Roadside occluders that are no road users (posts, trees, low kerbside railings / hedges), per km and side of the road,
 # |lateral| in `lat` m from the original lane centre (the kerb line beyond parked cars): A. Used with visible_boxes.
 ROADSIDE = dict(post_per_km=25.0, tree_per_km=15.0, hedge_per_km=6.0, lat=(4.0, 5.2))
@@ -715,6 +740,10 @@ def det_params_arg(s):
     if s.endswith("+lead"):                         # ... with the road model's lead as measured (world `lead_real`)
         d = det_params_arg(s[:-5])
         d["world"] = dict(d.get("world") or {}, lead_real=True)
+        return d
+    if s.endswith("+rain"):                         # ... as a detector in rain at night (DET_RAIN, RAIN)
+        d = det_params_arg(s[:-5])
+        d["rain"] = True
         return d
     if s in ("detin", "detin_reid", "detin_pose"):
         return dict({"detin": DETIN, "detin_reid": DETIN_REID, "detin_pose": DETIN_POSE}[s])
@@ -1409,6 +1438,10 @@ class DetectorSim:
         if env:
             self.p.update(det_params_arg(env))
         self.p.update(params or {})
+        if self.p.get("rain"):                           # the detector in rain (DET_RAIN where the caller gave nothing)
+            given = set(params or ()) | (set(det_params_arg(env)) if env else set())
+            self.p.update({k: v for k, v in DET_RAIN.items() if k not in given})
+            self.p["rain"] = dict(RAIN, **(self.p["rain"] if isinstance(self.p["rain"], dict) else {}))
         if self.p.get("scale_rate") in (True, "auto"):
             self.p["scale_rate"] = dict(SCALE_NIGHT if night else SCALE_DAY)
         self.seed, self.night, self.calib, self.views = seed, night, dict(calib or CALIB), views
@@ -1431,6 +1464,9 @@ class DetectorSim:
         c = self.calib
         a = w.truth_at(t)["a"]
         pitch = float(c["pitch"]) + self.pitch_err + math.radians(self.p["pitch_per_mps2_deg"]) * (-a) + bump
+        st = getattr(w, "world_opts", {}).get("pitch_step")      # the mount moves: (s into the run, degrees down)
+        if st and t - w.t0 >= st[0]:
+            pitch += math.radians(st[1])
         return rotation(pitch, float(c["yaw"]) + self.yaw_err, float(c.get("roll") or 0.0))
 
     def _box(self, R, o):
@@ -1913,6 +1949,9 @@ class DetectorSim:
         msgs_s = p["rate_hz"] * (1.0 - p["p_skip"])
         rate = 1.0 / 60.0 / msgs_s
         nfp = 0
+        rain = p.get("rain") or None                     # (RAIN: its own stream of draws, so that off is what it was)
+        r3 = random.Random(self.seed * 53 + 11) if rain else None
+        outs = {}                                        # actor -> (outage from, to)
         while t < w.t0 + w.T - 0.5:
             dt_slot = 1.0 / p["rate_hz"]
             if rng.random() < p["p_skip"]:
@@ -2019,6 +2058,18 @@ class DetectorSim:
                 if vis_on and p["occl_cover"] and cover > p["occl_pd_from"]:
                     u_ = min(1.0, (cover - p["occl_pd_from"]) / max(1e-6, p["occl_cover"] - p["occl_pd_from"]))
                     pd *= 1.0 - u_ * (1.0 - p["occl_pd_at"])
+                if rain:
+                    if vb[3] >= roi[3] - 1.5:            # cut at the bottom of the view
+                        pd *= rain["cut"][min(view, len(rain["cut"]) - 1)]
+                    oq = outs.get(aid)
+                    if o["range"] <= rain["near_m"] and (oq is None or t >= oq[1]):
+                        # (one draw per pass: an outage starts with the rate's chance per pass)
+                        if r3.random() < rain["out_per_min"] / 60.0 / msgs_s:
+                            oq = outs[aid] = (t, t + r3.uniform(*rain["out_s"]))
+                    if oq is not None and oq[0] <= t < oq[1]:
+                        if r3.random() < rain["p_low_out"]:
+                            missed.append((o, vb, "out", V, b))
+                        continue
                 if st:
                     missed.append((o, vb, "run", V, b))
                     continue
@@ -2125,7 +2176,9 @@ class DetectorSim:
                 cands = []
                 for o, vb, why, V, b in missed:
                     hv, wv = vb[3] - vb[1], vb[2] - vb[0]
-                    if why == "run":
+                    if why == "out":                     # (RAIN: its chance has been drawn)
+                        pl = 1.0
+                    elif why == "run":
                         pl = p["p_low_run"]
                     elif why == "draw":
                         pl = p["p_low_draw"]

@@ -194,6 +194,9 @@ class VisionSim:
             k = 1.0 + self.speed_scale
             vy = k * (v * self.mount_yaw - tp["w"] * self.lever) + rng.gauss(0, 0.02 + 0.004 * v)
             vz = -k * v * self.mount_pitch + rng.gauss(0, 0.02 + 0.004 * v)
+            st = getattr(w, "world_opts", {}).get("pitch_step")     # the mount moves: (s into the run, degrees down)
+            if st and rel >= st[0]:
+                vz -= k * v * math.radians(st[1])
             if knocked:
                 vx = self.knock[2] * v + rng.gauss(0, 0.5 + 0.2 * v)
                 vx_std = 2.0 + 0.5 * v
