@@ -269,6 +269,9 @@ class ScenarioWorld(World):
         rate, the stated sigmas), or None where it reports no lead. One call per road frame (sim.VisionSim): the
         slow errors and the "has it / has lost it" chain live from call to call."""
         c = LEAD_REAL
+        lr = self.world_opts.get("lead_real")
+        if isinstance(lr, dict):                         # (overrides: {"v_jump_every_s": 80.0})
+            c = dict(c, **lr)
         st = self.__dict__.get("_lead_st")
         if st is None:
             r = random.Random(self.seed * 131 + 17)
@@ -315,6 +318,19 @@ class ScenarioWorld(World):
         else:
             sv = c["sv_move"] + c["sv_move_rel"] * x
             ve = -min(c["v_move_bias"] + c["v_move_bias_rel"] * v_lead, c["v_move_bias_max"]) + gv * sv + r.gauss(0.0, c["v_white_move"])
+        if c["v_jump_every_s"] > 0.0 and not stands:
+            # a frame or two whose speed is off by metres a second, stated as any other (docs/RADAR.md, section 15);
+            # its own random numbers: the stream is what it was where there is no jump
+            r3 = st.get("rng_jump")
+            if r3 is None:
+                r3 = st["rng_jump"] = random.Random(self.seed * 131 + 19)
+                st["jump"] = [0, 0.0]
+            if st["jump"][0] <= 0 and r3.random() < dt / c["v_jump_every_s"]:
+                st["jump"] = [2 if r3.random() < c["v_jump_two"] else 1,
+                              r3.choice((-1.0, 1.0)) * (c["v_jump"][0] + r3.expovariate(1.0 / c["v_jump"][1]))]
+            if st["jump"][0] > 0:
+                st["jump"][0] -= 1
+                ve += max(st["jump"][1], -v_lead)        # (never a lead that reverses)
         out = dict(best)
         out["real"] = {"prob": round(r.uniform(*c["prob"]), 3), "x": max(xm, 0.6), "y": c["y_gain"] * best["y"] + r.gauss(0.0, c["y_white"]),
                        "v_rel": vrel + ve, "x_std": max(c["sx_floor"], c["sx_rel"] * x), "y_std": c["y_std"], "v_std": sv}
@@ -495,6 +511,11 @@ DET_DAY = dict(
     lamp_S=(0.67, 0.12),     # lamp separation per actor: 0.67 x width x exp(N(0, 0.12)) (A: ~1.2 m for a car)
     lamp_h_rel=0.6,          # lamp height as a share of the body height (A)
     lamp_wrong=0.1, lamp_wrong_x=(0.6, 0.9),  # a pair on the wrong blobs: separation x 0.6-0.9 (M: by-eye sheet, ~1 in 10..15)
+    lamp_unsteady=None,      # None: as above. True or (p_same, lo, hi): the pair as measured from box to box on the lead of
+                             # the recorded drives (docs/RADAR.md, section 15): the same two lamps with p_same (0.45), else
+                             # other blobs, the separation x a factor log-uniform in lo..hi (0.55..1.25), drawn anew per box:
+                             # the change of ln(separation) between successive pairs is then off by more than 0.1 in 0.6
+                             # of them (measured 0.58) and by more than 0.2 in 0.4 (0.39), stated 2 % as ever
     lamp_unknown=0.13, lamp_colour_wrong=0.03,  # colour unknown / wrong (M: 19 of 142 unknown; sheet: 28 of 30 right)
     lamp_noise=(0.35, 0.02), lamp_small_px=10.0, lamp_small_noise=0.8,  # separation noise hypot(0.35 px, 2 %) (M);
                              # under 10 px 0.8 px (M: the pair flips between lamps and reflections); stated sep_std
@@ -704,6 +725,12 @@ LEAD_REAL = dict(
     v_move_bias=0.1, v_move_bias_rel=0.03, v_move_bias_max=0.35, v_white_move=0.1, sv_move=0.25, sv_move_rel=0.03,
     # its lateral place says little of where the vehicle is in the lane
     y_gain=0.2, y_white=0.17, y_std=0.19,
+    # the speed of a lead that drives is off by more than 1.5 m/s for a frame or two, with the sigma it states of any
+    # frame (measured on 60 min with a lead, 26 November to 1 December 2026: 45 times, 0.75 a minute, 59 frames, three
+    # of them beyond 3 m/s, one by 6; docs/RADAR.md, section 15). v_jump_every_s: one per this long (0: none, the
+    # stream as it was; 80: as measured); its size v_jump[0] + an exponential of mean v_jump[1], either sign; two
+    # frames long with probability v_jump_two. The preset suffix `+jump` (after `+lead`) sets 80
+    v_jump_every_s=0.0, v_jump=(1.5, 0.6), v_jump_two=0.3,
 )
 
 
@@ -712,6 +739,14 @@ def det_params_arg(s):
     (DETIN_REID), "detin_pose" (DETIN_POSE), or a JSON object ({"detin": true, ...} / {"detin_pose": true, ...} start
     from the preset and override; "pose": true or a dict of POSE overrides switches the pose head on)."""
     s = s.strip()
+    if s.endswith("+pairs"):                        # ... with the lamp pair found on other blobs from box to box
+        d = det_params_arg(s[:-6])
+        d["lamp_unsteady"] = True
+        return d
+    if s.endswith("+lead+jump"):                    # ... the lead as measured, with its speed's jumps (LEAD_REAL)
+        d = det_params_arg(s[:-10])
+        d["world"] = dict(d.get("world") or {}, lead_real={"v_jump_every_s": 80.0})
+        return d
     if s.endswith("+lead"):                         # ... with the road model's lead as measured (world `lead_real`)
         d = det_params_arg(s[:-5])
         d["world"] = dict(d.get("world") or {}, lead_real=True)
@@ -2322,7 +2357,12 @@ class DetectorSim:
             u, v = u[::-1], v[::-1]
         cx_, cy_ = 0.5 * (u[0] + u[1]), 0.5 * (v[0] + v[1])
         sep_t = sep_true = float(math.hypot(u[1] - u[0], v[1] - v[0]))
-        if r2.random() < p["lamp_wrong"]:
+        un = p.get("lamp_unsteady")
+        if un:
+            ps, lo, hi = (0.45, 0.55, 1.25) if un is True else un
+            if r2.random() >= ps:
+                sep_t *= math.exp(r2.uniform(math.log(lo), math.log(hi)))
+        elif r2.random() < p["lamp_wrong"]:
             sep_t *= r2.uniform(*p["lamp_wrong_x"])
         noise = p["lamp_small_noise"] if sep_t < p["lamp_small_px"] else math.hypot(p["lamp_noise"][0], p["lamp_noise"][1] * sep_t)
         k = noise / math.sqrt(2.0)

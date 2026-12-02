@@ -60,6 +60,7 @@ late is applied to the objects taken back to its time (tracker.py).
 """
 import math
 import operator
+from collections import deque
 
 import numpy as np
 
@@ -140,6 +141,7 @@ class Radar:
         self._in_since = {}              # object id -> since when it has surely stood on the path
         self._threat_since = {}
         self._lead = None                # when the road model's lead was last given to the tracker
+        self._lead_rr = deque(maxlen=3)  # its last frames: (time, the lead's speed less the model's own)   (`lead_v_jump`)
 
     # ---- inputs -------------------------------------------------------------------------------------------
     def on_ego_state(self, msg):
@@ -464,6 +466,22 @@ class Radar:
         if not 0.5 < x <= c["lead_max_m"]:
             return
         t = ts / NS
+        jump = 0.0
+        if c["lead_v_jump"] > 0.0:
+            # The network's speed of the lead from frame to frame (every frame is looked at, one in three or four is
+            # given to the tracker): a vehicle's speed against the car's does not change by more than lead_v_jump
+            # (m/s^2) x the time. What this frame's is off the median of the three frames before it (no older than
+            # lead_v_jump_s) by beyond that is not the vehicle's doing, and goes into this return's sigma
+            # (docs/RADAR.md, section 15)
+            vm0 = (msg.get("pose") or {}).get("vx")
+            if not _fin(vm0):
+                vm0 = msg.get("v_ego")
+            if _fin(vm0):
+                hist = [q for q in self._lead_rr if 0.0 < t - q[0] <= c["lead_v_jump_s"]]
+                if len(hist) == 3:
+                    med = sorted(q[1] for q in hist)[1]
+                    jump = max(0.0, abs(v - vm0 - med) - c["lead_v_jump"] * (t - hist[1][0]))
+                self._lead_rr.append((t, v - vm0))
         last = self._lead
         if last is not None and 0.0 <= t - last < c["lead_every_s"] - 0.01:
             return
@@ -487,10 +505,13 @@ class Radar:
             sr = math.hypot(sr, blend)
         sl = max(c["lead_y_std"], sy or 0.0)
         sw = math.hypot(max(c["lead_v_floor"], c["lead_v_k"] * sv), c["lead_v_rel"] * x)
+        vst = c["lead_v_stand"] + c["lead_v_stand_rel"] * abs(vm)
+        if jump > 0.0:                                   # a frame its own neighbours do not bear out (`lead_v_jump`)
+            sw, vst = math.hypot(sw, jump), math.hypot(vst, jump)
         dt = min(max(t - last, 0.05), 10.0) if last is not None else 10.0
         self._lead = t
         kx, kv = max(1.0, c["lead_tau_x"] / dt), max(1.0, c["lead_tau_v"] / dt)
-        sen = RoadLead(c["lead_pd"], c["lead_other"], v_stand=c["lead_v_stand"] + c["lead_v_stand_rel"] * abs(vm),
+        sen = RoadLead(c["lead_pd"], c["lead_other"], v_stand=vst,
                        corr=(kx, kx, kv), open_sigma=c["lead_open"])
         self._push((t, "lead", sen, [{"z": np.array([r, az, rr]), "R": np.array([sr * sr, (sl / r) ** 2, sw * sw]), "attrs": {}}]))
 
@@ -617,6 +638,15 @@ class Radar:
                 d["vs_age_s"] = round(age + T - m[M_T], 2)
             d["grp"], d["grp_kind"] = o.grp, o.grp_kind
             d["hyp"] = int(r[OT_NLEAF])
+        if tr.cfg["out_doubt"] and shown:
+            # what the object's other hypotheses say against the one that is put out (chris_native.c `Hyp.doubt`): the
+            # spread of their velocities about its own into the stated sigma, "it stands" over all of them
+            for d, q in zip(out, tr.hyp.doubt(tr.store.a, [o.h for o in shown], ch, sh)):
+                if q is not None:
+                    st = d["std"]
+                    d["std"] = [st[0], st[1], round(math.hypot(st[2], math.sqrt(q[0])), 2),
+                                round(math.hypot(st[3], math.sqrt(q[1])), 2)]
+                    d["p_stationary"] = round(q[2], 3)
         live = {o.id for o in tr.objects}
         for k in [k for k in self._in_since if k not in live]:
             del self._in_since[k]

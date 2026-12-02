@@ -388,6 +388,31 @@ CFG = dict(
     #                  lead_blend_std_rel x (D0 - x) more in its sigma (at lead_prob 0.9, 10 m, at rest: 2 m, 1.1 m)
     #                  D0 - x no more than lead_blend_gap_rel x the distance
     lead_blend_m=0.0, lead_blend_s=4.5, lead_blend_std_m=10.0, lead_blend_std_rel=0.5, lead_blend_gap_rel=2.0,
+    # ---- the speed of the vehicle ahead (docs/RADAR.md, section 15). Each off: the tracker is what it was, bit for bit ----
+    # lamp_rate_floor: the lamp pair's change from pair to pair, read as a scale rate (`in_lamp_size`), is taken with
+    # what it is measured to be worth (chris_native.c x_aux_rows). The pair of one box and the pair of the next are
+    # the same two lamps in four of ten: the change is held against the change of the width of the boxes they were
+    # found in (both grow by the same factor), what the two differ by goes into the row's variance, and that variance
+    # is no smaller than this floor's (1 sigma of the logarithm: 0.04 measured where the two agree to 3 %); where a
+    # box's sides are not the object's own, or the two pairs are of different views of the camera, there is no row.
+    # 0: the change with the detector's stated 2 % a pair
+    lamp_rate_floor=0.0,
+    # lead_v_jump: the road model's speed of the lead is held against its own last frames (radar/box.py `_on_lead`):
+    # what a frame's speed (the lead's less the model's own) is off the median of the three frames before it (none
+    # older than lead_v_jump_s) by, beyond lead_v_jump (m/s^2) x the time since the middle one of them, is added to
+    # the return's sigma in quadrature (and to the sigma "it stands" expects). The network's lead speed is off its
+    # neighbours' by more than 1.5 m/s for a frame or two 0.75 times a minute of following (up to 6 m/s, with a
+    # stated 0.5), and the tracker reads one frame in three or four. 10 m/s^2 is what no vehicle does: a lead that
+    # brakes as hard as a car can is read as before. 0: every frame as stated
+    lead_v_jump=0.0, lead_v_jump_s=0.4,
+    # out_doubt: an object is put out as its PRIMARY (its leaf in the best story of its cluster of hypotheses). Where
+    # the stories disagree on whose a detection was, the primary is the likelier of two leaves that may be 0.55 and
+    # 0.45, and its numbers are those of one of them as if there were no other: on the recorded drives a quarter of
+    # the single-scan jumps of the tracked lead's speed are the primary changing its story. With this the stated
+    # sigma of the velocity has the spread of the leaves' velocities about the primary's (weighed by the leaves'
+    # probabilities; chris_native.c `Hyp.doubt`), and `p_stationary` is "it stands" over all the leaves. The numbers
+    # themselves stay the primary's. False: as it was
+    out_doubt=False,
 )
 _XC_END = 105                    # the scan's xcfg up to the scale rates' baselines (chris_native.c XC_GHYP)
 _NOEV = (0.0, 0.0, math.nan, 0.0, math.nan, math.nan, 0.0)      # a detection the evidence does not read
@@ -765,7 +790,8 @@ class Tracker:
                  1.0 if c["in_low"] else 0.0, 0.0 if c["low_runs_only"] else c["low_p"], c["low_p_run"], c["low_run_s"]),
                 (-1.0 if dark is None else float(dark), c["app_bound"][0], c["app_bound"][1], c["app_gain"], c["app_y_day"],
                  c["app_y_night"]),
-                (1.0 if c["in_lamp_colour"] else 0.0, math.radians(c["lamp_colour_deg"]), 1.0 if c["in_lamp_size"] else 0.0,
+                (1.0 if c["in_lamp_colour"] else 0.0, math.radians(c["lamp_colour_deg"]),
+                 (1.0 + c["lamp_rate_floor"]) if c["in_lamp_size"] else 0.0,     # (chris_native.c XC_LRC)
                  c["lamp_sep_ratio"], c["lamp_sep_rel"], c["ruler_eps"], c["ruler_span"], float(c["ruler_uses"]),
                  1.0 if c["in_width"] else 0.0, c["width_rel"], c["grade_k"], 1.0 if c["in_scale"] else 0.0,
                  c["scale_lamps_k"] if c["in_scale"] else 0.0, 1.0 if c["flags_side"] else 0.0,
