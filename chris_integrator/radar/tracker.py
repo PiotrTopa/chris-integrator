@@ -434,6 +434,22 @@ CFG = dict(
     # probabilities; chris_native.c `Hyp.doubt`), and `p_stationary` is "it stands" over all the leaves. The numbers
     # themselves stay the primary's. False: as it was
     out_doubt=False,
+    # ---- what a young object knows (docs/RADAR.md, section 17). Each off: the tracker is what it was, bit for bit ----
+    # scale_occ: the scale rate of a box that the detector's flags call covered by a nearer box of its list by
+    # scale_occ_min or more (`occ`) is not the object's own: the part in view grows as the nearer thing uncovers it,
+    # and the aligned patch holds the nearer thing's edge, which slides across it. Measured on the drives of 1 Dec
+    # against the place the same objects settled at (standing things): covered under 0.15, as stated (rms error
+    # over stated sigma 1.2); 0.15 and more, 30-45 % of the rate beyond the stated sigma, towards "closing faster"
+    # (median +7 to +25 %). scale_occ: this share of the rate itself is added to its sigma, in quadrature. 0: as stated
+    scale_occ=0.0, scale_occ_min=0.15,
+    # swept_cut (with `swept`): the car's own body is where nothing is, read as a statement about the PLACE of an
+    # object that has had no box for swept_unseen_s and whose centre is level with the car (between its bumpers):
+    # it is beside the car, not in it. Each of its stories is conditioned on that (chris_native.c radar_swept_cut:
+    # the mean and the variance of its place across the car with the car's body cut out, its place along and its
+    # velocity following by their correlations), where at least this share of the story's mass lies in the body.
+    # `swept` alone takes that share off the object's existence and leaves its numbers where they were: a vehicle
+    # passed in the next lane, last boxed at the picture's edge, was carried on into the car. 0: not
+    swept_cut=0.0,
 )
 _XC_END = 105                    # the scan's xcfg up to the scale rates' baselines (chris_native.c XC_GHYP)
 _XC_WEAK = 106                   # ... up to the weak detector's constants (chris_native.c XC_LHOLD)
@@ -1740,6 +1756,15 @@ class Tracker:
                 self.hyp.shift(self.store.a, self.store.tab, o.h, math.log((1.0 - p) / (1.0 - o.swept)))
                 o.swept = p
                 self.ev_stats["swept"] += 1
+        if c["swept_cut"] > 0.0:
+            # ... and what is left of it is beside the car's body (radar_swept_cut): its place across the car, in each
+            # of its stories, at the stories' own time
+            cfg = (c["swept_front_m"], c["swept_rear_m"], c["swept_half_m"], c["swept_margin_m"], c["swept_cut"])
+            for o in sel:
+                p0 = self.ego.pose_at(o.t)
+                if p0 is not None and o.swept < c["swept_drop"]:
+                    if _NR.radar_swept_cut(self.store.a, self.hyp.rows(o.h), p0[:3], cfg) > 0.0:
+                        self.ev_stats["swept_cut"] = self.ev_stats.get("swept_cut", 0) + 1
 
     def _life(self, T, pose, scan, slots, tb, rec, lasts):
         """Per object: (p_still, its combined state finite, and for one out of every field (not tentative) where

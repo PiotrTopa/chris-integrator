@@ -523,6 +523,12 @@ DET_DAY = dict(
     scale_corr=False,        # with `scale_rate`: per actor and pass a noisy log size, the rate = WLS slope over the
                              # window's samples (successive values share errors); lamp-pair rates with `lamps` at night
     scale_occ_max=0.3,       # no patch value from a box covered more than this (A)
+    scale_cover_step=0.4,    # (scale_cover) ... and no value across a change of the part's log size beyond this (A)
+    scale_cover=None,        # None: as above. A share (0.15 M): the patch of a box covered by this much or more is the
+                             # part in view (with `visible_boxes`: its log size the visible box's, half the logarithm
+                             # of its area), also beyond scale_occ_max: what the detector on the car does (M, drives
+                             # of 1 Dec 2026: such values read 30-45 % of the rate off, towards "closing faster", with
+                             # the stated sigma of a whole box). The part in view grows as the nearer thing uncovers it
     scale_inc_T=0.6,         # the per-pass alignment error's variance per second: a value over 0.6 s has the base
                              # model's std (A: the typical baseline of the recorded values)
     lamp_scale_min_n=3, lamp_scale_min_px=10.0, lamp_scale_step=0.25, lamp_scale_x=1.5,  # signd scale.cc's lamp
@@ -2458,13 +2464,24 @@ class DetectorSim:
         clip = d.get("clip") or ""
         patch = None
         ok_patch = (not clip and h >= 8.0 and (V is None or not p.get("visible_boxes") or V["cover_box"] <= p["scale_occ_max"]))
+        ck = aid
+        part = (p.get("scale_cover") is not None and not clip and V is not None and p.get("visible_boxes")
+                and V.get("box") and V["cover_box"] >= p["scale_cover"])
+        if part:
+            # (the part in view has a chain of its own: a patch of the whole thing does not align with one of a part)
+            vb = V["box"]
+            h = math.sqrt(max(vb[2] - vb[0], 1.0) * max(vb[3] - vb[1], 1.0))
+            ck = (aid, "part")
+            ok_patch = h >= 8.0
         if ok_patch:
             # the patch chain: this pass's log size = the previous pass's + the true change + this pass's own alignment
             # error (variance in proportion to the step: a value over scale_inc_T s has the base model's std
             # hypot(px / h, px / h_ref, rel)); the value = this pass against the oldest sample of the window, its
             # stated std the accumulated one. Successive values share the increments of their overlap.
-            ch = chains.get(aid) or []
+            ch = chains.get(ck) or []
             lnh = math.log(h)
+            if part and ch and abs(lnh - ch[-1][3]) > p["scale_cover_step"]:
+                ch = []                                 # (the part in view has changed too much for a patch to match)
             if ch and t - ch[-1][0] <= sp["max_dt"]:
                 tl, yl, vl, ytl, hl = ch[-1]
                 var = math.hypot(sp["px"] / h, sp["px"] / hl, sp["rel"]) ** 2 * (t - tl) / p["scale_inc_T"]
@@ -2472,7 +2489,7 @@ class DetectorSim:
                 ch.append((t, yl + (lnh - ytl) + r2.gauss(0.0, math.sqrt(var)), vl + var, lnh, h))
             else:
                 ch = [(t, lnh, 0.0, lnh, h)]
-            chains[aid] = ch
+            chains[ck] = ch
             old = [q for q in ch[:-1] if sp["min_dt"] <= t - q[0] <= sp["max_dt"]]
             if old and r2.random() < sp["p"]:
                 ref, now = old[0], ch[-1]
@@ -3440,12 +3457,79 @@ DRIVER_SCENARIOS = {"queue_start": sc_queue_start, "queue_start_stall": sc_queue
                     "turn_parked": sc_turn_parked, "narrow_oncoming": sc_narrow_oncoming}
 
 
+# ---- lane YOUNG: what a young object knows (docs/RADAR.md, section 17) -----------------------------------------------
+def sc_parked_pass(seed, night):
+    """A town street at 14 m/s between rows of cars parked nose to tail (0.8-3 m apart, their middles 2.4-3.2 m from
+    the lane's): from afar every car but the nearest is half behind the one before it and comes out from behind it as
+    the car approaches. A lead 70 m ahead at 14 m/s. Nothing moves into the lane."""
+    rng = random.Random(seed * 101 + 51)
+
+    def actors(w):
+        a = _parked_row(rng, 100, 30.0, 800.0, -1, lat=(2.4, 3.2), p_gap=0.08) \
+            + _parked_row(rng, 300, 30.0, 800.0, +1, lat=(2.6, 3.4), p_gap=0.25)
+        a.append(Actor(700, "car", "lead", 70.0, speed=[(0, 14.0)], lateral=[(0, 0.0)]))
+        return a
+    return dict(T=50.0, speed=[(0, 14.0)], curv=[(0, 0.0), (250, 0.0), (250, -1 / 300.0), (420, -1 / 300.0), (420, 0.0)],
+                actors=actors, lead_range_m=70.0 if night else 100.0)
+
+
+def sc_overtake_alongside(seed, night):
+    """Two lanes of one direction at 14 m/s: the car passes slower vehicles in the right lane (9-11.5 m/s, one in four a
+    van; their middles 3.1-3.4 m beside), one every 6-9 s. Each leaves the picture at its right edge about 5 m ahead,
+    its last boxes cut by the frame, and is beside the car for the next two seconds. The road bends to the right
+    (150-250 m radius) over half the run: what is carried on straight from there crosses the car's lane. Nobody
+    leaves their lane."""
+    rng = random.Random(seed * 101 + 52)
+
+    def actors(w):
+        a, t, k = [], 6.0, 0
+        while t < 50.0:
+            v = rng.uniform(9.0, 11.5)
+            van = rng.random() < 0.25
+            a.append(Actor(400 + k, "truck" if van else "car", "overtaken", _ego_s(w, t) - v * t, speed=[(0, v)],
+                           lateral=[(0, -rng.uniform(3.1, 3.4))], dims=(6.0, 2.1, 2.6) if van else None))
+            k += 1
+            t += rng.uniform(6.0, 9.0)
+        a.append(Actor(700, "car", "lead", 60.0, speed=[(0, 14.0)], lateral=[(0, 0.0)]))
+        return a
+    r = rng.uniform(150.0, 250.0)
+    return dict(T=56.0, speed=[(0, 14.0)], curv=[(0, 0.0), (200, 0.0), (200, -1 / r), (480, -1 / r), (480, 0.0)],
+                actors=actors, lead_range_m=70.0 if night else 100.0,
+                layout=dict(n_left=0, n_right=1, oncoming=False, park_right=0.0, park_left=0.0))
+
+
+def sc_oncoming_queue(seed, night):
+    """A two-way road at 14 m/s past a queue in the oncoming lane (their middles 3.2-3.6 m to the left): 14-18
+    vehicles nose to tail (1.5-3 m apart, one in six a van or a bus), creeping towards the car at 0-2 m/s, each but
+    the first half behind the one before it. A lead 80 m ahead at 14 m/s. Nobody leaves their lane."""
+    rng = random.Random(seed * 101 + 53)
+
+    def actors(w):
+        a, s, v = [], 120.0 + rng.uniform(0.0, 30.0), rng.uniform(0.0, 2.0)
+        for k in range(rng.randint(14, 18)):
+            big = rng.random() < 1.0 / 6.0
+            dims = (rng.choice(((6.0, 2.1, 2.6), (12.0, 2.55, 3.1)))) if big else None
+            a.append(Actor(400 + k, "truck" if big else "car", "oncoming", s, speed=[(0, -v)],
+                           lateral=[(0, rng.uniform(3.2, 3.6))], dims=dims))
+            s += (dims[0] if dims else 4.5) + rng.uniform(1.5, 3.0)
+        a.append(Actor(700, "car", "lead", 80.0, speed=[(0, 14.0)], lateral=[(0, 0.0)]))
+        return a
+    return dict(T=30.0, speed=[(0, 14.0)], curv=[(0, 0.0), (150, 0.0), (150, 1 / 400.0), (330, 1 / 400.0), (330, 0.0)],
+                actors=actors, lead_range_m=70.0 if night else 100.0,
+                layout=dict(n_left=0, n_right=0, oncoming=True, park_right=0.0, park_left=0.0))
+
+
+# (not in the lists the other tools walk)
+YOUNG_SCENARIOS = {"parked_pass": sc_parked_pass, "overtake_alongside": sc_overtake_alongside,
+                   "oncoming_queue": sc_oncoming_queue}
+
+
 def scenario(name, seed=1, night=False, world=None):
-    """A ScenarioWorld by name (SCENARIOS, PREDICT_SCENARIOS, EGO_SCENARIOS, STALE_SCENARIOS, DRIVER_SCENARIOS or
-    ALERT_SCENARIOS). world: world
+    """A ScenarioWorld by name (SCENARIOS, PREDICT_SCENARIOS, EGO_SCENARIOS, STALE_SCENARIOS, DRIVER_SCENARIOS,
+    YOUNG_SCENARIOS or ALERT_SCENARIOS). world: world
     options (e.g. {"dims_spread": True}); also read from CHRIS_SIM_DET's "world" key (explicit `world` wins)."""
     fn = SCENARIOS.get(name) or PREDICT_SCENARIOS.get(name) or EGO_SCENARIOS.get(name) or STALE_SCENARIOS.get(name) \
-        or DRIVER_SCENARIOS.get(name) or ALERT_SCENARIOS[name]
+        or DRIVER_SCENARIOS.get(name) or YOUNG_SCENARIOS.get(name) or ALERT_SCENARIOS[name]
     spec = fn(seed, night)
     return ScenarioWorld(spec, seed=seed, name=name, night=night, world=world)
 
