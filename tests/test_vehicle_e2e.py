@@ -143,9 +143,9 @@ class VehicleInputE2E(unittest.TestCase):
             s.close()
             hello = lines[0]
             self.assertEqual((hello["type"], hello["api"], hello["minor"], hello["server"], hello["clock"]),
-                             ("hello", 1, 1, "chris-integrator", "CLOCK_MONOTONIC"))
+                             ("hello", 1, 2, "chris-integrator", "CLOCK_MONOTONIC"))
             self.assertLess(abs(hello["now_mono_ns"] - time.monotonic_ns()), 2 * NS)
-            self.assertEqual(hello["accepts"], ["gnss", "motion", "reset", "controls", "body", "vehicle", "objects"])
+            self.assertEqual(hello["accepts"], ["gnss", "motion", "reset", "controls", "body", "vehicle", "objects", "powertrain"])
             self.assertEqual([(e["type"], e["line"]) for e in lines[1:]],
                              [("error", 2), ("error", 3), ("error", 6), ("error", 7), ("error", 8)])
             self.assertEqual([e["reason"] for e in lines[1:5]],
@@ -233,7 +233,7 @@ class VehicleInputE2E(unittest.TestCase):
         while feed.accepts is None and time.monotonic() < end:
             time.sleep(0.02)
             feed.poll()
-        self.assertEqual((feed.server["server"], feed.server["api"], feed.server["minor"]), ("chris-integrator", 1, 1))
+        self.assertEqual((feed.server["server"], feed.server["api"], feed.server["minor"]), ("chris-integrator", 1, 2))
         self.assertTrue(feed.supports("objects"))
         self.wait(lambda: any(f["name"] == "test-car" for f in self.get("/v2/vehicle")["feeders"]), 3)
         f = next(f for f in self.get("/v2/vehicle")["feeders"] if f["name"] == "test-car")

@@ -1,6 +1,6 @@
 # The vehicle input API as served by chris-integrator
 
-The integrator is the receiver of the vehicle input API 1.1 (the contract is roadsense's [`docs/VEHICLE_API.md`](https://github.com/PiotrTopa/chris-roadsense/blob/main/docs/VEHICLE_API.md);
+The integrator is the receiver of the vehicle input API 1.2 (1.1 with the optional additions of section 10; the contract of 1.1 is roadsense's [`docs/VEHICLE_API.md`](https://github.com/PiotrTopa/chris-roadsense/blob/main/docs/VEHICLE_API.md);
 this page says how the integrator serves it and where it differs from the legacy mapd that served it before).
 The store behind it is `chris_integrator/io/vehicle_input.py`, ported from mapd's `vehicle.py` / `engine.py`
 (lane L43-V). The integrator informs the driver; nothing here is an output to the car.
@@ -21,9 +21,9 @@ Line for line as mapd's `position.sock`:
 * The server speaks only when spoken to. A feeder's `{"type":"hello",...}` gets the hello reply:
 
   ```json
-  {"type":"hello","api":1,"minor":1,"server":"chris-integrator",
-   "accepts":["gnss","motion","reset","controls","body","vehicle","objects"],
-   "signals":{"motion":[...],"controls":[...],"body":[...]},"clock":"CLOCK_MONOTONIC","now_mono_ns":8126624315000}
+  {"type":"hello","api":1,"minor":2,"server":"chris-integrator",
+   "accepts":["gnss","motion","reset","controls","body","vehicle","objects","powertrain"],
+   "signals":{"motion":[...],"controls":[...],"body":[...],"powertrain":[...]},"clock":"CLOCK_MONOTONIC","now_mono_ns":8126624315000}
   ```
 
   `name` and `provides` of the feeder's hello are shown in the `vehicle` topic (`feeders`).
@@ -44,7 +44,7 @@ The checks and their reasons are mapd's. A rejected message changes nothing and 
 | a number outside its range, not finite | `speed_mps out of range`, `speed_mps must be a finite number` |
 | a bool / enum of the wrong kind | `brake must be true or false`, `gear must be one of P R N D B`, `turn_signal must be one of off left right both` |
 | `quality` | `quality must be an object {signal: quality}`, `quality of low_beam must be one of good uncalibrated unverified invalid` |
-| `motion` without any signal, `controls` / `body` without a known one | `missing field speed_mps`, `no known signal in the controls message` |
+| `motion` without any signal, `controls` / `body` / `powertrain` without a known one | `missing field speed_mps`, `no known signal in the controls message` |
 | `gnss` | `fix must be one of none 2d 3d dgps rtk dr`, `missing field lon`, `lat out of range`, `course_deg out of range` |
 | `vehicle` | `wheelbase_m out of range`, `name must be a string`, `every sensor needs an id (string)`, `sensor kind must be one of ...`, `camera.z_m out of range` |
 | `objects` | `objects needs a sensor id (string)`, `objects must be a list (...)`, `objects[0] needs range_m or x_m`, `objects[0].range_m out of range`, `tracked must be true or false`, `more than 256 objects` |
@@ -64,7 +64,7 @@ Configuration: `<config dir>/vehicle_input.json` (all keys optional): `max_input
 | `motion` with a usable `speed_mps` | `ego` | signed speed (negative with gear `R` / `reverse`), standstill (speed and every wheel exactly 0), the yaw rate in use and its source: the gyro as read (`yaw_rate`; its bias and scale are the estimator's states), else the rear wheel pair over `track_m` (`wheel_speeds`), else the steering angle with `steering_ratio` and `wheelbase_m` (`steering`); a derived yaw rate is 0 at standstill. Steering angle and accelerations when usable. A signal of a message without a speed joins the next one with a speed within `pair_s` |
 | `motion` without a speed | nothing | stored for the next one with a speed, and for the `vehicle` topic |
 | `gnss` | `gnss` | the known fields as sent, `ts_mono_ns` (the fix's time), `arrival_mono_ns` |
-| `controls`, `body`, `vehicle` | the `vehicle` topic | the estimator reads `controls.brake` from it (`lead.ego.brake`) |
+| `controls`, `body`, `vehicle`, `powertrain` | the `vehicle` topic | the estimator reads `controls.brake` from it (`lead.ego.brake`). The driver log (docs/DRIVER_LOG.md) reads every signal from the store itself, at the rate it is fed |
 | `objects` | `objects` | section 6 |
 | `reset` | stream `position_reset` | section 7 |
 
@@ -99,7 +99,7 @@ built (`ts_mono_ns` of this host).
           "last_error":"...","resets":1,"last_reset":{"ts_mono_ns":..,"reason":"...","auto":false}}}
 ```
 
-A value is null when it was never sent, is older than its hold time (motion 1.5 s, controls 3 s, body 15 s) or was
+A value is null when it was never sent, is older than its hold time (motion 1.5 s, controls 3 s, body 15 s, powertrain 3 s) or was
 declared `invalid`; an `unverified` value is shown. Every key of mapd's `vehicle` message is there; `input` is new
 (mapd had its counters in `map.input`). `motion.speed_mps` / `yaw_rate_rps` are what was handed to the estimator
 (the gyro as read), not the estimate: that is `ego_state`.
@@ -168,3 +168,34 @@ frame id and drops its match (state `unknown` instead of `no_source`).
 (the integrator as a process: socket lines, HTTP, the `vehicle` topic, `reset` over HTTP, the reference clients),
 `tests/test_car_feeder.py` (a car backend's own client and feeder, synthetic session and its reset: set
 `CHRIS_TEST_CAR_REPO` to its checkout, optionally `CHRIS_TEST_CAR_PYTHON`; skipped otherwise).
+
+## 10. Additions of 1.2 (lane DRIVERLOG, 2026-12-02)
+
+All optional, for the driver log; nothing in the estimator, the trackers or the decision layer reads them.
+
+| where | signal | range | meaning |
+|---|---|---|---|
+| `motion` | `speed_display_mps` | 0..120 | what the speedometer shows (the driver's own reading of the speed), in m/s. Stored and shown; it is NOT part of `ego` and never reaches the estimator |
+| new type `powertrain` | `engine_on` | bool | the combustion engine is running |
+| | `engine_rpm` | 0..10000 | its speed |
+| | `ev_mode` | bool | EV mode selected |
+| | `soc` | 0..1 | traction battery state of charge |
+| | `hv_power_kw` | -200..200 | traction battery power, discharge positive |
+
+Compatibility, both ways:
+
+* A 1.1 feeder with a 1.2 integrator: nothing changes. The new signals appear in the `vehicle` topic (`motion.
+  speed_display_mps`, a `powertrain` group, their entries in `signals`) only once a feeder has sent them: the
+  topic of a feeder that does not know them is byte for byte what it was.
+* A 1.2 feeder with a 1.1 integrator: an unknown field of a known type (`speed_display_mps` in `motion`) is ignored
+  there; an unknown TYPE is answered with an error line, so a feeder sends `powertrain` only when the hello's
+  `accepts` lists it (the reference car's feeder does).
+* `hello.minor` is 2; `accepts` and `signals` list the additions. A feeder must not test `minor` for equality.
+
+Signals of 1.1 that the reference car did not feed until this lane and now does or can: `controls.brake_pressure`
+(the brake pedal's analogue value over its frame's range, `uncalibrated`), `controls.turn_signal` and `body.wipers`
+(no source on that car's buses: its docs/POSITION_FEEDER.md 13.7).
+
+The `vehicle` topic stays at two a second (and at once on a switch): a consumer that needs the pedals at the rate
+they are fed reads them where the driver log does, the store (`Daemon.vin.store.sig`: signal -> [value,
+ts_mono_ns, quality, source tag, partial]; in a mixer, the service `vehicle_store`).

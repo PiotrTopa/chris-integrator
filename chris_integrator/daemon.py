@@ -76,6 +76,7 @@ class Daemon:
         self.integ = self.mixer.plugin("estimator").integ
         vcfg = dict(load_config(os.path.join(config_dir, "vehicle_input.json")) if config_dir else {}, **(feed_cfg or {}))
         self.vin = VehicleInput(vcfg, calibration=self._calibration)
+        self.mixer.services["vehicle_store"] = self.vin.store    # the driver log reads the signals as they were fed
         self.mono_ns = mono_ns or time.monotonic_ns
         self.readers = {}
         self.out = LineServer(os.path.join(rundir, "integrator.sock"), streams=None)
