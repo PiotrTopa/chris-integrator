@@ -1785,3 +1785,153 @@ row 298). The calibration in use kept the old pitch until 21:09:31 (the online c
 detections takes 3 in 33 s), and the tracker lists no object from 21:09:03 to 21:09:31 while following a car 17 to 21 m ahead
 at 14 m/s. The tracker's own pitch bias ran to -3.4 degrees within 5 s (stated prior 0.6 degrees) and could not help,
 since the boxes never reached it. Nothing here bounds or reports a pitch that leaves its prior by five sigma.
+
+## 15. What a young object knows (lane YOUNG, 2026-12-02)
+
+Two knobs of `radar.tracker`, both **off by default** (with them off every scan and every message is what it was:
+the golden data stand as recorded, the three captures of `/home/piotr/scratch/cost-rest` are identical stream for
+stream, `cost_bench.py diff`). Tests: `tests/test_radar_young.py`.
+
+### What the drives of 30 November / 1 December said
+The recordings carry the car's own `radar` and `decide` messages; re-run through the whole stack with the phone's
+configuration and a tap at `Tracker.process` (every scan's detections with the detector's raw flags, who took them,
+every object's three hypotheses; `/home/piotr/scratch/young/tools`), the false `obstacle_ahead` episodes on objects
+0.8 to 2.6 s old were read box by box.
+
+* **The object is a part.** In every far case (10:11:38, 10:13:35, 10:15:03, 10:18:53, 10:19:04, 10:19:39, 10:11:54)
+  each box the object took was flagged by the detector as covered by a nearer box of its list (`occ` 0.25 to 0.9,
+  `occ_edges` r / lr / trb) and by the pose head as occluded (0.85 to 1.0): a car parked behind the next one of its
+  row, a vehicle beyond the lead. With `in_flags` off none of it is read.
+* **Its scale rate is not its own.** The detector aligns a patch of the box with the same box 0.2 to 1 s earlier. Of
+  a box that a nearer thing is uncovering, the part in view grows, and the nearer thing's edge slides across the
+  patch. Against the place the same objects later settled at (objects that end as standing things, 8 sightings or
+  more, the three sessions of 1 December, the car above 3 m/s; a standing thing's rate is the car's speed over its
+  depth), rms error over the stated sigma, and what is missing from the stated sigma as a share of the rate:
+
+  | boxes | n | error, median / ninth decile (share of the rate) | rms error / stated | beyond 3 sigma | missing |
+  |---|---|---|---|---|---|
+  | not covered | 561 | +3 % / +24 % | 1.33 | 3.4 % | none |
+  | covered under 0.15 | 147 | -1 % / +19 % | 1.24 | 0.7 % | none |
+  | covered 0.15 to 0.3 | 105 | +7 % / +61 % | 2.11 | 9.5 % | 30 % of the rate |
+  | covered 0.3 to 0.5 | 57 | +24 % / +98 % | 2.64 | 21 % | 44 % |
+  | covered 0.5 and more | 18 | +25 % / +83 % | 2.21 | 11 % | 13 % (few) |
+  | covered, the object's first three sightings | 60 | +23 % / +83 % | 2.09 | 12 % | |
+
+  These are the objects that survived to settle; the ones that were put out as phantoms read worse (10:11:38:
+  0.525 +- 0.078 and 0.708 +- 0.107 per second where a standing thing gives 0.29 and 0.33; 10:13:35: 0.968 +- 0.056
+  for 0.58, 1.485 +- 0.065 for 1.01; 10:19:04, a vehicle beyond the lead keeping the car's speed: 0.33 to 0.40 +- 0.04
+  to 0.13 for 0). The pose head's occlusion without the flag does not predict it (41 boxes: rms / stated 1.07).
+  The ground-angle row of a covered box is as good as an uncovered one's (rms / stated 0.95 and 1.04 against 2.1);
+  the height of a box whose top or bottom is covered reads 22 % small (not acted on here).
+* **A birth has a story for exactly that rate.** A new vehicle is three stories (`r_birth`): it stands (0.4), it
+  drives with the traffic, it comes the other way at the car's own speed reversed, +- (0.3 v + 3) m/s, with 0.15 of
+  the weight near the car's line and 0.3 beside it, left or right. A rate 1.5 to 2 times a standing thing's is what
+  that third story predicts; "it stands" is at the floor (0.01 to 0.02) by the third sighting, and the object is put
+  out as coming at 0.5 to 1 times the car's speed with a stated 2.5 to 4 m/s. Eight of the ten such objects stood
+  on the RIGHT of the road.
+* **A phantom closing speed points at the car.** A camera's bearing is good; a range rate that is too large moves
+  the object along the line of sight, and the bearings a standing thing then shows (half the bearing rate of
+  something that closes at twice the speed and keeps its lateral place) are explained by a velocity across, towards
+  the car's line (10:11:38: +1.3 m/s). Every such object is on a collision course by construction, which is why the
+  decision layer's mass is 0.5 to 0.75 and the evidence rule for young objects (`entry_evidence_young_s`, a
+  sequential test for masses under 0.6) lets them in: the velocity was stated as known.
+* **Honesty, measured.** The velocity of objects that end as standing things, per sighting number, against zero
+  (the car above 3 m/s; 1300 sightings): at the third and fourth sighting 14 to 15 % are put out with more than
+  3 m/s along the car's axis, 2 to 3 % more than 3 stated sigma from rest (a Gaussian: 0.3 %), with a mean of -1 m/s
+  (towards the car); "it stands" under one half in 16 to 20 %.
+* **A vehicle passed in the next lane** (10:14:48, 10:15:31, 10:19:11): its last boxes are cut by the frame's or the
+  view's right edge (the box's middle is the middle of the part in the picture: at 10:14:47.9 the bearing reads
+  -30 degrees where the vehicle's middle is at -39), its place moves from 3.0 to 2.3 m beside the car and it
+  takes a velocity across of +0.4 to +0.7 m/s; then it is out of the field and is carried on, straight on the
+  ground, while the road and the car turn (10:19:11: -0.09 rad/s, 2.5 m of lateral drift in 2 s). Two seconds later
+  its centre is 1.1 to 1.3 m from the car's axis and level with the car: inside the car's own outline, stated to
+  +- 1 to 2 m, and the decision layer says caution to imminent on it. `swept` (on) takes the share of it that lies in
+  the body off its existence and leaves its numbers there ("they are not cut to the room the car has left it":
+  section 12). On the day's drive 15 objects were put out with their centre inside the car's outline, in 311 messages.
+* **The oncoming queue read as standing** (10:06:25): the vehicle stands or creeps (the tracker's verdict is right:
+  its boxes grow as a standing thing's); what is wrong is its range, 45 +- 7 m for about 62 m: its box bottom reads
+  38 +- 5 m (the road rises to it; `grade_k` is 0 on the car) against the box height's 71 m, and a standing thing at
+  48 m explains its scale rate. At 45 m its bearing puts it 1.4 m from the car's path, at 62 m 2.9 m. Not touched here.
+* **The bus** (10:11:48): a bus, about 3 m tall and 60 to 70 m away (box bottom 57 to 70 m in five sightings), slowly
+  oncoming on a bend, is placed at 48 to 26 m by its scale rate read as a standing thing's and by its height read
+  with a car's prior, and with the car turning its bearing then sweeps across the car's path. A matter of size and
+  range (section 11), not of age. Not touched here.
+* **Two far vehicles in the next lane** (10:17:52, 10:18:07): covered boxes' rates again (both are gone with
+  `scale_occ` in the re-run).
+
+### `scale_occ`: the scale rate of a covered box (radar box, `_scale_rate`)
+The scale rate of a box whose `occ` is `scale_occ_min` (0.15) or more is taken with `scale_occ` times the rate
+itself added to its sigma, in quadrature (0.5 proposed: the measured 30 to 45 % with the bias and the survivors'
+selection on top). The other rows of the box are as they were. It needs the detector's flags in the message
+(`--lights-ru-flags`, on in the car since 24 November) and nothing of `in_flags`.
+
+### `swept_cut`: beside the car, not in it (with `swept`; native `radar_swept_cut`)
+An object without a box for `swept_unseen_s` whose centre is level with the car (between its bumpers) is beside the
+car. Each of its stories (and the free estimate) is conditioned on that, at the story's own time and the car's pose
+then: with px the probability that the centre is between the bumpers, the centre is, with px, not within the car's
+half width + the object's half extent - `swept_margin_m` of the car's axis. The mean and the variance of the place
+across the car are those of that distribution (a Gaussian with a slot of weight px cut out: exact, checked against
+summation in the tests), and what the story holds correlated with it follows by the gain P h / (h P h): its
+velocity across, its place along. A story with less than `swept_cut` (0.05 proposed) of its mass in the slot is
+left. An object whose centre is ahead of the front bumper is a vehicle ahead, however near, and is not touched; a
+boxed object is not touched; `swept` itself (the existence) is as it was. The car drives where nothing is: these
+are facts, not measurements, and conditioning on them again at the next message is conditioning on another fact.
+
+### Measured: the drives (re-run; a re-run is one sample, and totals move by 3 to 5 between variants that differ in
+### nothing relevant: the named episodes are judged by time and place)
+Honesty of the velocity of objects that end as standing things (the three sessions of 1 December), base -> both knobs:
+
+| sighting | put out with more than 3 m/s | more than 3 stated sigma from rest | rms speed along (m/s) | "it stands" under one half |
+|---|---|---|---|---|
+| 2 | 22.9 % -> 16.3 % | 1.2 % -> 0 | 3.33 -> 2.41 | 52 % -> 45 % |
+| 3 | 14.1 % -> 8.9 % | 2.0 % -> 0 | 3.39 -> 1.89 | 20 % -> 15 % |
+| 4 | 14.9 % -> 8.8 % | 3.2 % -> 0 | 4.19 -> 2.70 | 16 % -> 5.9 % |
+| 5-6 | 7.6 % -> 5.5 % | 2.9 % -> 1.5 % | 2.71 -> 2.37 | 9.4 % -> 6.0 % |
+| 7-9 | 3.4 % -> 1.9 % | 1.5 % -> 0 | 1.77 -> 1.29 | 5.3 % -> 1.3 % |
+| 10-12 | 3.3 % -> 0.4 % | 2.3 % -> 0 | 1.48 -> 0.42 | 4.7 % -> 1.2 % |
+
+The stated sigma now covers with room (rms error over stated 0.4 to 0.6 where it was 0.8 to 1.0 with a tail).
+Objects put out with their centre inside the car's outline (10:01 session): 15 objects in 311 messages -> 1 in 1.
+
+The car's 41 said episodes, by what the re-run with both knobs says (the base re-run reproduces 37 of them):
+
+| class | the car | base re-run | both knobs |
+|---|---|---|---|
+| young, parked or beyond the lead, phantom speed (the ten named and 10:14:37, 10:20:00, 10:22:54) | 13 | 12 | 4: 10:11:54 (0.8 s later, 8 m ahead), 10:13:35 (now put out as "not known", "it stands" 0.66, -3.7 +- 5.6 m/s, and said on the prediction's free future of that mean), 17:58:30 (night, no flags and no scale rate on its boxes: unchanged), 10:22:54 (a caution where it was imminent) |
+| alongside in the next lane (4) | 4 | 3 | 1: 10:15:31 (said while the vehicle is still boxed, 6 m ahead: not a matter of the car's body) |
+| oncoming read as standing (2) | 2 | 2 | 2 (unchanged: range and size) |
+| far vehicle in the next lane (2) | 2 | 2 | 0 |
+| the car park, a phantom in the open (10:21:50) | 1 | 1 | 0 |
+| the other 19 (closing on a stopped or slowing vehicle ahead, a pedestrian at the kerb, a car from a side road, the dusk and night sessions') | 19 | 17 | 17, the same ones, each first said at the same message as in the base re-run, but for 10:13:59 (a lorry standing in the lane, 27 m, 8.3 m/s: caution one message, 0.10 s, later, at 3.65 s to contact for 3.70; the base's "imminent" there was on another, young object) and 10:12:57 (0.26 s earlier) |
+
+Said episodes in all four sessions: 36 -> 30 (with the caveat above). New with the knobs: 10:03:50 (an oncoming
+vehicle 17 m ahead at 3 m/s, 41 s old), 10:19:17 (a lorry 1.6 s old, 17 m ahead and 3.4 m beside, put out with
++1.1 m/s across) and a caution at 10:14:37 on a vehicle 9 m ahead in the next lane. The verdicts of the review
+(which ten of the car's episodes it called arguable) are not in its files; "the other 19" is every episode outside
+the four named classes and the car park.
+
+### Not solved, and why
+* **A young object without flags**: 17:58:30 is a parked car at night boxed four times in 2 s with no scale rate; its
+  four ranges (48 +- 9, 37 +- 6, 28 +- 4, 17 +- 2 m) are a standing thing's, and "it stands" still falls to 0.08: its
+  bearing swings as the side of the car comes into the box (the box's middle is not a point of the car), which a
+  standing thing can only explain by parallax, 6 m nearer than its ranges. `sil_bearing` (section 9) is the knob for
+  that and costs elsewhere.
+* **The birth's third story on the right of the road.** "It comes the other way" has 0.3 of a new vehicle's weight
+  3 m to the right of the car's path, where nothing comes the other way. Not built: the side is the road's (on a
+  right-hand bend oncoming traffic is to the right of the car's axis), which a birth does not know; with the rates
+  honest the story no longer wins by itself.
+* **The prediction of a velocity that is not known** (10:13:35). The tracker now says "not known" (-3.7 +- 5.6 m/s,
+  "it stands" 0.66); `motion_state` (predict.c) reads that as even odds and the moving half is a future at the mean,
+  along the line of sight. A future of a speed stated to 5 m/s is a family of futures, most of which are not at the
+  car. Not built.
+* **An unseen vehicle beside the car is carried on straight**: with `swept_cut` it is beside the car (1.6 +- 0.8 m
+  for 3.2 m in the tests' fixture), not where it is: it follows the road as the car does, and its last boxes' middles
+  are the picture's, not the vehicle's (`in_flags` with `flags_side` moves them: below).
+* **`ctx_prior`, `row_ctx` (`ctx_vel`), `in_flags` on the drive** (one re-run each of the 10:01 session; said
+  episodes 21 at the base): `in_flags` 18, the two context knobs 23 (10:12:57, a closing on the vehicle ahead, not
+  said), all three 14, `scale_occ` 0.5 with `in_flags` 12. With the context knobs alone the named young episodes
+  are said as before (10:11:38 0.8 s later, 10:13:35, 10:15:03, 10:18:53, 10:19:04); with `in_flags` 10:11:38 and
+  10:19:39 are gone and 10:13:35, 10:15:03, 10:18:53, 10:19:04 are said. One sample each, not read frame by frame
+  beyond the named episodes: not proposed.
+* A re-run fails once in the 10:01 session, with or without the knobs, in `Tracker._merge` (`Hyp: an object that
+  does not exist`, one radar message lost). Not looked into.

@@ -13702,6 +13702,90 @@ done:
     return res;
 }
 
+/* radar_swept_cut(S, rows, pose, cfg) -> the largest share cut off (0: nothing was changed)
+ * The car's own body is where nothing is, read as a statement about the PLACE of an object whose centre is level
+ * with the car (radar_swept reads it as one about its existence): every motion hypothesis of every row given, and
+ * the free estimate, is conditioned on "the object's rectangle does not lie across the car's body". Along the car:
+ * the probability px that the object's centre is between the car's bumpers (cfg: to the front bumper, to the rear
+ * bumper, half the car's width, a margin taken off: m; an object whose centre is ahead of the front bumper is a
+ * vehicle ahead, however near, and is not touched). Across the car: with px its centre is not within the car's
+ * half width + its own half extent - the margin of the car's axis. The mean and the variance of that distribution
+ * (a Gaussian with a slot of weight px cut out) replace the hypothesis' own across the car, and everything the
+ * hypothesis holds correlated with its place across the car follows (its place along, its velocity): a Kalman
+ * step with the gain P h / (h P h), the variance scaled instead of reduced by a measurement. pose: the car's
+ * (X, Y, heading) at the rows' own time. Hypotheses with less than cfg[4] of their mass in the slot are left. */
+static PyObject *n_radar_swept_cut(PyObject *self, PyObject *args)
+{
+    PyObject *oS, *orows, *opose, *ocfg, *res = NULL;
+    if (!PyArg_ParseTuple(args, "OOOO", &oS, &orows, &opose, &ocfg))
+        return NULL;
+    View vS;
+    vS.held = 0;
+    Py_ssize_t cap, n = 0, *rows = NULL;
+    double pose[3], cfg[5], most = 0.0;
+    if (store_get(oS, &vS, &cap) < 0 || (rows = idx_get(orows, cap, &n)) == NULL || rnums_get(opose, 3, pose, "pose") < 0 ||
+        rnums_get(ocfg, 5, cfg, "cfg") < 0)
+        goto done;
+    double c = cos(pose[2]), sn = sin(pose[2]);
+    for (Py_ssize_t k = 0; k < n; k++) {
+        double *row = (double *)vS.b.buf + rows[k] * RROW, *e = row + RO_E;
+        if (!all_finite(e, 3))
+            continue;
+        double a = e[E_HDG] - pose[2], hy = 0.5 * (e[E_LEN] * fabs(sin(a)) + e[E_WID] * fabs(cos(a)));
+        double xlo = -cfg[1], xhi = cfg[0], yh = cfg[2] + hy - cfg[3];
+        if (!(yh > 0.0))
+            continue;
+        int any = 0;
+        for (int j = 0; j < 4; j++) {
+            double *x = j == 3 ? row + RO_XF : row + RO_XS + j * RN, *P = j == 3 ? row + RO_PF : row + RO_PS + j * RNN;
+            double dx = x[R_PX] - pose[0], dy = x[R_PY] - pose[1], cx = c * dx + sn * dy, cy = -sn * dx + c * dy;
+            double vxx = c * c * P[0] + 2.0 * c * sn * P[1] + sn * sn * P[RN + 1];
+            double vyy = sn * sn * P[0] - 2.0 * c * sn * P[1] + c * c * P[RN + 1];
+            if (!isfinite(cx) || !isfinite(cy) || !(vxx > 1e-9) || !(vyy > 1e-9) || !isfinite(vxx) || !isfinite(vyy))
+                continue;
+            double sx = sqrt(vxx), sy = sqrt(vyy);
+            double px = r_phi((xhi - cx) / sx) - r_phi((xlo - cx) / sx);
+            double al = (-yh - cy) / sy, be = (yh - cy) / sy, pin = r_phi(be) - r_phi(al);
+            double cut = px * pin;
+            if (!(cut >= cfg[4]) || cut > 1.0 - 1e-6)
+                continue;
+            double fa = exp(-0.5 * al * al) / sqrt(2.0 * PI), fb = exp(-0.5 * be * be) / sqrt(2.0 * PI);
+            /* of the slot: the mass, the first and the second moment of the place across (about the car's axis) */
+            double m1 = cy * pin + sy * (fa - fb);
+            double m2 = (cy * cy + vyy) * pin + vyy * (al * fa - be * fb) + 2.0 * cy * sy * (fa - fb);
+            double Z = 1.0 - cut, mn = (cy - px * m1) / Z, var = (cy * cy + vyy - px * m2) / Z - mn * mn;
+            if (!isfinite(mn) || !(var > 0.0) || !isfinite(var))
+                continue;
+            var = pymax(var, 1e-4);
+            /* h: across the car, on the place. g = P h / (h P h) */
+            double g[RN], hP[RN];
+            for (int q = 0; q < RN; q++) {
+                hP[q] = -sn * P[q * RN + R_PX] + c * P[q * RN + R_PY];
+                g[q] = hP[q] / vyy;
+            }
+            for (int q = 0; q < RN; q++)
+                x[q] += g[q] * (mn - cy);
+            double f = 1.0 - var / vyy;                  /* (below 0: the two sides of the car, wider than before) */
+            for (int q = 0; q < RN; q++)
+                for (int r = 0; r < RN; r++)
+                    P[q * RN + r] -= f * g[q] * hP[r];
+            if (j == R_STAND)
+                for (int q = R_VX; q <= R_AY; q++)
+                    x[q] = 0.0;
+            if (cut > most)
+                most = cut;
+            any = 1;
+        }
+        if (any)
+            r_combine(row + RO_XS, row + RO_PS, row + RO_MU, row + RO_X, row + RO_P);
+    }
+    res = PyFloat_FromDouble(most);
+done:
+    PyMem_Free(rows);
+    view_drop(&vS);
+    return res;
+}
+
 /* Hyp.debug(on) -> the last kept scan's pairing numbers (None: none kept); on: keep them from now on / stop */
 static PyObject *hyp_debug(PyObject *self, PyObject *arg)
 {
@@ -14475,6 +14559,7 @@ static PyMethodDef methods[] = {
     {"radar_frame", n_radar_frame, METH_VARARGS, "the output's per-object numbers (box.py Radar.frame)"},
     {"radar_life", n_radar_life, METH_VARARGS, "Tracker.manage's numbers: stillness, finiteness, out-of-view place"},
     {"radar_swept", n_radar_swept, METH_VARARGS, "per object the probability that it lies in the car's own body"},
+    {"radar_swept_cut", n_radar_swept_cut, METH_VARARGS, "objects level with the car: their place beside its body"},
     {"radar_merge", n_radar_merge, METH_VARARGS, "Tracker._merge's geometry: the near pairs and their test"},
     {"radar_register", n_radar_register, METH_VARARGS, "Tracker._register for one sensor: the shared offset, taken out"},
     PREDICT_METHODS

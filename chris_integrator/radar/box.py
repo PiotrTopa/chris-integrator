@@ -383,6 +383,11 @@ class Radar:
         if not (_fin(r) and _fin(sd) and sd > 0.0) or not self.camera_cfg["use_scale_rate"]:
             return
         sd = max(float(sd), self.camera_cfg["scale_rate_floor"])
+        tc = self.tracker.cfg
+        if tc["scale_occ"] > 0.0 and _fin(o.get("occ")) and o["occ"] >= tc["scale_occ_min"]:
+            # a box partly under a nearer box (tracker.CFG `scale_occ`): what grows is the part in view, and the
+            # patch that was aligned holds the nearer thing's edge
+            sd = math.hypot(sd, tc["scale_occ"] * abs(float(r)))
         det["kind"] += "s"
         det["z"] = np.append(det["z"], float(r))
         det["R"] = np.append(det["R"], sd * sd)
