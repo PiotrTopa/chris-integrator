@@ -2008,3 +2008,222 @@ Not solved, and why:
   (boxes of its parts read as things beyond it). With `see_through` off beside the four knobs the dusk ride's
   standing within 8 m is 94 % for 86 %, with one more said episode (17:56:27, 1.0 s). Not changed here.
 * The yield table and the proposal rest on one night ride and one dusk ride in rain, each replayed once.
+
+## 16. The speed of the vehicle ahead must not dip (lane LEADSPEED, 2026-12-02)
+
+Since 28 November the predictor starts a future at the track's own speed where the track states that speed to
+1.0-1.5 m/s (`v_track`, docs/DESIGN.md 17.3). On the drives of 1 December that put three false `obstacle_ahead`
+alerts on the lead itself (shadow mode): one wrong sample of the tracked lead's speed with a confident sigma is a
+braking lead. This section is what produces such samples, and what was done about each at its source.
+
+### What was found
+
+The three cases, re-run through the stack with the phone's knobs (the re-runs reproduce each to the sample;
+`/home/piotr/scratch/leadspeed/tools/`: `trace.py` per scan with the object's leaves, `scanlog.py` + `causes.py`
+over whole sessions, `follow.py` the statistics, `lampstat.py`, `leadglitch.py`; Warsaw time):
+
+* **17:56:18, the lamp pair.** Steady following, the lead 6.6 m ahead at 7.3 m/s, its boxes cut at the bottom of the
+  view and a second apart at dusk, its range and speed the road model's. The box of 17:56:17.93 has a lamp pair
+  (`in_lamp_size`). The pair's separation against the object's previous pair is read as a scale rate
+  (`x_aux_rows`, row 2): ln(separation) -2.015 -> -1.761 in 1.03 s, +29 %, where the range's change accounts for
+  8 % and the box itself grew by 6 % (0.227 -> 0.241 rad). Stated 2 % a pair, the row says "closing at 1.8 m/s" to
+  0.2 m/s; the object knew its speed to 1.1 m/s, so the row is one sigma of the innovation and is taken whole
+  (the rulers' "not the object's" mixture judges a row against what the OBJECT knows, and passes it exactly when
+  the object knows little): 7.31 -> 6.10 m/s, stated 0.65. The next pair (-1.538) is on yet other blobs.
+* **18:11:57, a frame of the road model's lead.** The lead pulling away at 7.4 m/s, 13 m ahead, the car at 5.7.
+  The lead's returns say +1.95, +0.28, +1.94 m/s of range rate, then -4.03 (the network's lead speed 0.3 m/s for
+  two frames where its neighbours say 6.5 and 7.2), stated +-0.55. No moving hypothesis can have made that return
+  (4.8 sigma); "it stands" expects -5.7 with its own sharp sigma (`lead_v_stand`) and is the least bad: in the leaf
+  that takes the return it goes from 0.01 to 0.98. The cluster's stories: the object took it 0.44 + 0.10, it was
+  another vehicle's 0.39 + 0.08. The message has the first: 0.01 m/s to 0.19, `p_stationary` 0.99.
+* **10:12:57, another object's boxes in a turn.** The car turns at 0.4 rad/s behind a lead the road model reports
+  at p 0.4-0.6 (not read: `lead_prob` 0.9). An object 7.7 m long that was 10 m beside the lane takes the lead's
+  boxes (bottom cut: a direction and a top edge) as the picture swings; its velocity over the ground is not
+  observable from them, "it stands" rises to 0.57-0.77 and the speed falls to 1.2 m/s with a stated 2.7-3.3 m/s.
+  The sigma is honest and `v_track` does not take that speed; the alert came from `p_stationary`. An identity
+  hand-over, not a speed sample: not solved here.
+
+18:00:00 and 18:03:49 (the same review table) are objects coasting without a box for 1-1.5 s while the lead, at
+p under 0.9, pulls away: the stale-object class of section 12, the low-score lane's.
+
+Over all following time (`follow.py`: the road model's lead at p >= 0.9 within 40 m with a tracker object at its
+place; seven recordings re-run, 50 min; the reference speed is the car's speed + the robust slope of the lead's
+distance over +-1 s, with an error of its own of about 0.4 m/s) and scan by scan (`causes.py`, six recordings: a
+jump is one scan moving the primary's speed by more than 0.8 m/s):
+
+| what makes a single-scan jump of the tracked lead's speed (base, 305 jumps; 56 of them AWAY from the reference by 0.3 m/s or more) | all | away | away with a stated sigma <= 1.0 |
+|---|---|---|---|
+| a box with a lamp pair and no scale rate of the detector's (the pair's change IS the rate row) | 62 | 25 | 15 |
+| a box with a lamp pair and the detector's scale rate | 78 | 13 | 5 |
+| the primary is another story than the one before it (the best hypothesis changed its leaf) | 78 | 8 | 7 |
+| a return of the road model's lead | 47 | 1 | 0 |
+| "it stands" moves by more than 0.3 in the scan | 23 | 6 | 2 |
+| a box with the detector's scale rate, no pair | 15 | 3 | 2 |
+| a box with range rows only | 2 | 0 | 0 |
+
+Most jumps are corrections (a box after a second of coasting takes the speed TO the reference); the harmful ones
+are the lamp pair's in two cases of three.
+
+* **The lamp pair from box to box** (`lampstat.py`: 5802 successive pairs on the lead's box, six recordings). The
+  separation is 0.38-0.83 of the box width (first and ninth decile): the detector's pair is on other blobs from one
+  box to the next. The change of ln(separation) is off what the lead's distance did by more than 0.05 in 66 % of
+  the successive pairs, by more than 0.1 in 54 %, by more than 0.2 in 36 % (median 4 stated sigmas, 19 at the 84th
+  centile); the box width's own change is off by more than 0.1 in 22 %. Where the pair's change agrees with the box
+  width's to 0.03 (18 % of the pairs) it is right to 0.04 (1 sigma) and off by 0.1 in 10 %; where they differ by
+  0.2 or more (37 %) it is wrong by 0.6. Between the detector's two views (84 % of the successive pairs alternate)
+  both are off together: the narrow view's boxes of one car are a fifth narrower.
+* **The road model's lead speed from frame to frame** (`leadglitch.py`, 60 min with a lead). A frame's relative
+  speed is off the median of the six frames about it by 0.09 m/s (1 sigma), 0.4 m/s at the 97.5th centile, and by
+  more than 1.5 m/s for a frame or two 45 times: 0.75 a minute (2.0 a minute at dusk on 1 December), three of them
+  beyond 3 m/s, one by 6, with the sigma it states of any frame. The tracker reads one frame in three or four.
+* **The primary.** An object is put out as its leaf in the cluster's best story. In a quarter of the jumps the
+  primary is another story than a scan before; the stories were 0.55 against 0.45, and the message has one of them
+  with that leaf's own sigma.
+* **The slow error of the lead's speed** (section 13: +-0.4 m/s for seconds) is as it was: the tracked lead's speed
+  against the reference has an rms of 0.57 m/s over all following, within the stated sigma in 0.64 of the samples
+  and within twice it in 0.86 (0.88 and 0.98 with the reference's own 0.4 m/s allowed for). The stated sigma is
+  about honest; it is not large enough to keep `v_track` out, and should not be.
+
+### What is built (each a knob of `tracker.CFG`, off; with all off the stack's output is the base's, bit for bit)
+
+* **`lamp_rate_floor`** (0; proposed 0.04; chris_native.c `x_aux_rows`, the memory `X_LSW`, `XC_LRC()`). The lamp
+  pair's change as a scale rate is taken with what it is measured to be worth: it is held against the change of
+  the width of the boxes the two pairs were found in (both grow by the same factor); what the two differ by, d, is
+  the pair's own error and goes into the row's variance, which is the larger of the stated one and the floor's
+  (of the logarithm), plus d^2, over dt^2. No row where a box's sides are not the object's own, and none between
+  pairs of different views of the camera. An outlier-aware row, not a filter: a pair that is the same two lamps
+  says what it said (fixture: a braking lead with a steady pair is followed no later).
+* **`lead_v_jump`** (0; proposed 10 m/s^2; `lead_v_jump_s` 0.4; radar/box.py `_on_lead`). Every frame of the lead is
+  looked at; what a frame's speed (the lead's less the model's own) is off the median of the three frames before it
+  by, beyond `lead_v_jump` x the time since the middle one, is added in quadrature to the return's sigma and to the
+  sigma "it stands" expects. 10 m/s^2 is beyond what a vehicle does: a lead braking at 8 m/s^2 changes by 0.6 m/s
+  between frames and is read as before (fixtures at 4 and 8 m/s^2). A glitch two frames long is caught at its first
+  frame and passes at its second only if the first was not the one read.
+* **`out_doubt`** (False; measured, NOT proposed; chris_native.c `Hyp.doubt`, radar/box.py `frame`). The stated
+  sigma of the velocity takes the spread of the leaves' velocities about the primary's (by the leaves'
+  probabilities), `p_stationary` is "it stands" over all leaves; the numbers stay the primary's.
+
+The simulator (off: its streams are what they were): `LEAD_REAL["v_jump_every_s"]` (0; the preset suffix
+`+lead+jump` sets 80 s: a frame or two of a driving lead's speed off by 1.5 m/s + an exponential of mean 0.6, either
+sign, stated as ever, from its own random numbers) and the detector's `lamp_unsteady` (None; suffix `+pairs`: the
+pair is the same two lamps with 0.45, else other blobs with the separation times a log-uniform 0.55-1.25: the
+change is then off by 0.1 in 0.61 of the successive pairs and by 0.2 in 0.43, measured 0.54 and 0.36).
+
+Tests: `tests/test_radar_leadspeed.py` (the two dips are there with the knobs off and gone with them on; a steady
+lead is read bit for bit as before; a lead braking at 4 and at 8 m/s^2 no later; the doubt; the simulator's options).
+
+### Measured
+
+**The recordings** (re-runs with the phone's knobs; a re-run is one sample). `ab`: `lamp_rate_floor` 0.04 +
+`lead_v_jump` 10; `abc`: + `out_doubt`.
+
+| all following, 50 min | base | `ab` | `abc` |
+|---|---|---|---|
+| speed steps beyond 4 m/s^2 x dt + 0.3 m/s between samples 0.2 s apart, a minute (with a stated sigma <= 1.0) | 3.10 (1.78) | 1.88 (1.07) | 1.88 (0.99) |
+| ... that take the speed away from the reference (sigma <= 1.0) | 0.60 (0.36) | 0.24 (0.16) | 0.24 (0.12) |
+| the acceleration flips sign within 0.5 s, both beyond 3 m/s^2, a minute (sigma <= 1.0) | 1.04 (0.54) | 0.30 (0.22) | 0.30 (0.22) |
+| speed error against the reference, rms | 0.58 m/s | 0.56 | 0.56 |
+| ... within 1 / 2 stated sigma (with the reference's 0.4 m/s) | 0.64 / 0.86 (0.88 / 0.98) | 0.64 / 0.86 (0.88 / 0.98) | 0.64 / 0.86 (0.89 / 0.98) |
+| stated sigma <= 1.0 and off by more than 1.5 m/s: share of such samples; episodes a minute | 1.5 %; 2.04 | 1.6 %; 1.66 | 1.5 %; 1.62 |
+| "it stands" above 0.5 of a lead driving faster than 2 m/s, episodes a minute | 0.20 | 0.18 | 0.18 |
+| single-scan jumps above 0.8 m/s (six recordings): all / away / away with sigma <= 1.0 | 305 / 56 / 31 | 170 / 22 / 11 | - |
+
+The car's own recorded `radar` of 1 December (19 min of following, 4.6 Hz): 2.99 steps a minute (1.50 with a
+stated sigma <= 1.0), 0.32 away, 0.91 flips, rms 0.62 m/s, cover 0.66 / 0.87: the base re-run's picture.
+
+The named episodes (by time; a said episode starting within 3 s):
+
+| 1 December | the car | base re-run | `ab` | `abc` |
+|---|---|---|---|---|
+| 17:56:18 false, the lamp pair | imminent | imminent | not said | not said |
+| 18:11:57 false, a lead frame | imminent | imminent | not said | not said |
+| 10:12:57 false, another object's boxes | imminent at +0.2 s | imminent at +0.8 s | caution at +1.3 s, 1.0 s long | the same |
+| 18:00:00, 18:03:49 (stale objects) | imminent | imminent | imminent | imminent |
+| 10:12:14, 10:13:59, 10:15:57, 21:08:00 true | said | said, same time | said, same time and stage | the same |
+| 17:52:29 true | +0.5 s | +0.6 s | +0.6 s | +1.3 s: LATER |
+| 18:12:21 true | +0.7 s | +0.7 s | +0.7 s | NOT SAID |
+| 17:58:57 true (the car: a caution of one frame) | +0.4 s | not said | not said | not said |
+
+`out_doubt` costs two of the true ones (at 17:52:29 the object's first sample of the lead's braking is one leaf of
+two, its sigma goes from 1.2 to 4.5 m/s and the alert waits for the leaves to agree): that is why it is not
+proposed. 17:58:57 is not said by the base re-run either. Said episodes in all (eight recordings): 68 -> 68
+(`ab`), 67 (`abc`); apart from the two named ones, 12 come and 10 go with `ab`, on other objects (oncoming, crossing,
+alongside: the re-run's noise and the other lanes' classes).
+
+Braking onsets of the real lead (`brake.py`: the road model's lead speed falls by 2 m/s within 1.5 s and its
+distance agrees; 52 onsets; the delay until the tracked lead is 1 m/s below its own level of the second before):
+base median 0.77 s, mean 0.84 (n 44); `ab` 0.77, 0.86 (n 43); paired mean +0.015 s, median 0; 7 earlier by more
+than 0.1 s, 3 later (26 Nov 15:39:35 +1.0 s and 15:52:13 +1.5 s, 1 Dec 18:03:20 +0.2 s; not traced
+scan by scan. At 15:39:35 the alert itself is said by `ab` and not by the base; at 15:52:13, a lead 8 m ahead
+braking from 4.5 to 1.5 m/s, the caution comes 1.6 s LATER with `ab`: one true warning of the recordings made
+later). To 2 m/s below: paired mean -0.012 s.
+
+**The simulator** (`tools/alert_truth.py`, the phone's knobs and `predict` / `decide` as on the car, paired over
+the same runs: the streets x seeds 1-6, the conflicts x seeds 1-3, day and night):
+
+| stream | knobs | false episodes | conflicts warned | lost / gained / later / earlier |
+|---|---|---|---|---|
+| `detin_pose_scale+lead` | `ab` | 80 -> 78 (-2 +- 1.3) | 42 -> 43 | 0 / 1 / 3 night (1.67 -> 1.58, 1.38 -> 0.94, 2.09 -> 1.91 s) / 1 (1.47 -> 2.28) |
+| `scale+lead` (no lamps) | `ab` | 66 -> 66 | 40 -> 40 | 0 / 0 / 0 / 0: nothing changes |
+| `detin_pose_scale+lead+jump+pairs` (the causes modelled) | `ab` | 74 -> 68 (-6 +- 2.3) | 42 -> 42 | 0 / 0 / 0 / 2 |
+| `detin_pose_scale+lead` | `abc` | 80 -> 71 (-9 +- 3.6) | 42 -> 43 | as `ab` |
+| `scale+lead` | `abc` | 66 -> 61 (-5 +- 1.7) | 40 -> 40 | 0 / 0 / 1 (1.42 -> 1.33) / 2 |
+| `...+jump+pairs` | `abc` | 74 -> 69 (-5 +- 3.0) | 42 -> 41 | 1 (`bend_stopped_13` s3 night, 1.9 s) / 0 / 0 / 2 |
+
+The three later ones of `ab` are night conflicts with a stopped car on a bend, where the lamp pair's rate had been
+part of how soon the range closed in (0.09, 0.44 and 0.18 s of lead lost; one other gains 0.81 s and one run is
+warned that was not). On the stream that models the unsteady pair none is later.
+
+`slow_lead`, `queue_creep`, `queue_start` (seeds 1-6) and `queue_start_stall`, `stopped_brake_14` (seeds 1-6), with
+and without `v_track`:
+
+| stream; knobs | `slow_lead` false, `v_track` 1.0 | ... without `v_track` | `queue_creep` + `queue_start` false | `queue_start_stall` warned, median lead |
+|---|---|---|---|---|
+| `detin_pose_scale+lead`; base | 15 | 7 | 7 | 12 of 12, 0.65 s |
+| ... `ab` | 12 | 7 | 7 | 12 of 12, 0.67 s (one 0.19 s earlier, none later) |
+| `...+jump+pairs`; base | 20 | 13 | 9 | 11 of 12, 0.68 s |
+| ... `ab` | 14 | 10 | 7 | 12 of 12, 0.67 s |
+
+`stopped_brake_14`: all said as before (7 and 6 true episodes). With the fix `v_track` still adds `slow_lead`
+episodes (7 -> 12 on the plain lead, 10 -> 14 with the causes modelled: +4 +- 1.6 over the three street scenarios)
+and still brings four or five `queue_start_stall` warnings 0.1-0.2 s earlier. What is left in `slow_lead` is the
+lead sensor's slow speed error at a time gap of 0.55 s (a traced episode: the lead's range rate reads -1.0 to -1.2
+m/s for a second of a lead at the car's speed, stated +-0.57, and the object goes to 6.0 for 7.0 m/s, stated 0.85):
+a bias that lives for seconds, as section 13 has it, not a sample.
+
+The tracked lead's speed against the simulator's truth (`simlead.py`, the radar alone, seven following scenarios x
+seeds 1-4 x day and night, 25 min of following): steps away from the truth 0.76 -> 0.40 a minute on the plain lead
+and 1.41 -> 0.20 with the causes modelled; flips 0.56 -> 0.28 and 1.08 -> 0.16; rms error 0.52 -> 0.52 and 0.61 ->
+0.59 m/s; cover 0.91 / 0.97 -> 0.91 / 0.98; the delay from the true lead's braking onset to the tracked speed 1 m/s
+down (12 onsets): median 0.70 -> 0.70 s (mean +0.008 s, worst +0.10) and 0.65 -> 0.65 s (mean -0.029 s, none later).
+
+Cost and identity: with the knobs off the three captures of `/home/piotr/scratch/cost-rest` are IDENTICAL
+(`cost_bench.py diff`) and the test suite is as it was (827 passed, the one known failure). Cost (`cost_bench.py run`, the whole
+path over a session, three runs each on the P52, medians; the phone's knobs against + `ab`): the radar plug-in
+0.315 -> 0.313 ms per road frame on 27 Nov 20:26 and 0.282 -> 0.279 ms on 1 Dec 20:52 (the whole path 2.67 -> 2.70
+and 2.56 -> 2.51 ms): no difference inside the runs' spread; with `out_doubt` 0.321 and 0.283 ms. Not measured on
+the phone.
+
+### Proposed for the car, and what is not solved
+
+In the phone's `radar.json`, added to the tracker's knobs: **`"lamp_rate_floor": 0.04, "lead_v_jump": 10.0`**.
+`predict.json` stays as it is, **`v_track` 1.0 stays on**: the two false alerts it made on the lead are gone at
+their source, the true ones it brings earlier stay; the watch item is unchanged (a caution in steady following at
+a short time gap would be the lead sensor's slow error: section 13).
+
+Not `out_doubt`: it delays 17:52:29 by 0.7 s, loses 18:12:21 and one simulator warning.
+
+Not solved, and why:
+
+* **10:12:57**: an object takes another vehicle's cut boxes in a turn and "it stands" rises on an unobservable
+  speed. Its sigma is honest; the alert comes from `p_stationary`. One identity for the vehicle ahead (section 14).
+* **The lead sensor's slow speed error** as a state: not built. A bias state needs a second witness of the lead's
+  speed over those seconds, and at 6-12 m with cut boxes there is none but the detector's scale rate (itself off
+  by 0.3 m/s at 1 sigma and 1 m/s at the 97.5th centile on the lead's box, at 2-7 stated sigmas: `scalestat.py`).
+  `lead_v_k` and `lead_tau_v` stay section 13's.
+* **The detector's scale rate** on the lead's box states 0.011 1/s where its error is 0.045: 93 of the 305 jumps
+  are boxes with it (16 away from the reference). Not touched: the floor (`scale_rate_floor`) is the radar box's,
+  and the standing-range work of section 11 depends on it.
+* **The primary's changes** (36 jumps after the fix, 5 away): the output is still one leaf. A mixture over leaves
+  as the published state was not built; `out_doubt` is the honest-sigma half of it and costs true warnings.
+* **A lead glitch three frames long** passes at its third frame; none seen on 60 min.

@@ -7426,9 +7426,10 @@ done:
 /* a row's memory: appearance (how often updated, when, of which kind), when it last took a scale-rate row, how often
  * the lamp ruler and the width ruler were used, its run of low-list sightings, what the lamp colours have said of
  * which end is the front (a tally), the last lamp pair (the logarithm of its separation over the cosine of the
- * heading against the line of sight, when, its variance), then the appearance vector's mean (in the units of its
- * kind's distance) */
-enum { X_EN, X_ET, X_EK, X_ST, X_NLAMP, X_NWID, X_LOWRUN, X_FRONT, X_LS, X_LST, X_LSR, X_SPARE, X_EMB, RXW = X_EMB + RXEMB };
+ * heading against the line of sight, when, its variance; with XC_LRC() the logarithm of the width of the box it was
+ * found in less 16 x the view's key, 0: that box's sides were not its own), then the appearance vector's mean (in the units of its kind's
+ * distance) */
+enum { X_EN, X_ET, X_EK, X_ST, X_NLAMP, X_NWID, X_LOWRUN, X_FRONT, X_LS, X_LST, X_LSR, X_LSW, X_EMB, RXW = X_EMB + RXEMB };
 #define RSPREV 8                 /* scale-rate baselines of one scan whose far end's pose is given */
 /* the scan's xcfg */
 enum { XC_FLAGS, XC_BOXOCC, XC_BOXOCC_M,
@@ -7475,6 +7476,10 @@ enum { XC_FLAGS, XC_BOXOCC, XC_BOXOCC_M,
         * vehicle is seen in the same picture by another reader of it). XC_PDY: what a miss costs follows the
         * detector's yield in this view as measured against the road model's lead (the miss's share of p_d; 0: all) */
        XC_LHOLD, XC_LHOLD_S, XC_LHOLD_HITS, XC_LHOLD_LEAD_S, XC_LEADH, XC_LEADH_S, XC_LEADH_K, XC_PDY, RXCFG };
+/* XC_LSIZE is 1 where the lamp pair's separation is read, and 1 + f where the pair's change from pair to pair, read as
+ * a scale rate, is taken with what it is measured to be worth (docs/RADAR.md, section 16): f the floor of the change's
+ * sigma (of the logarithm). XC_LRC: that floor (0: the change as stated, as it was) */
+#define XC_LRC(c) ((c)[XC_LSIZE] - 1.0)
 /* a row's second memory (Hyp.Y; made when a scan first asks for the chain or the pose head): the detect / miss
  * chain per view of the camera (two views: the view's key, the probability that the detector has lost the object,
  * the time of that), when the row last took a ground point of the pose head, when a heading; the log odds that the
@@ -8167,7 +8172,18 @@ static double x_width_of(double h, double *dw)
  * What a ruler says beyond that is how the range CHANGES from one box to the next, and that needs no constant: the
  * lamp pair's separation against the leaf's last one is a scale rate over the time between them (a row like the
  * detector's own, to the lamp centroids' fraction of a pixel; not taken where the box's scale rate already comes
- * from the lamp pair). */
+ * from the lamp pair).
+ *
+ * With XC_LRC() (docs/RADAR.md, section 16) that row is taken with what it is measured to be worth. The pair found in
+ * one box and the pair found in the next are the same two lamps in about four pairs of ten: on the recorded drives the
+ * separation is 0.38 to 0.83 of the box width from one box to the next, and its change is off what the distance did by
+ * more than a tenth in 58 % of the successive pairs, with a stated 2 % each. The box both pairs were found in grew by
+ * the same factor as the lamps did: where the separation's change is not the box width's, by d (of the logarithm),
+ * the pair's own error is d, and the row's variance is the larger of the stated one and the floor's (the change of a
+ * pair that IS the same: 0.04 measured) with d^2 on top. Where a box's sides are not the object's own (cut, hidden)
+ * there is nothing to hold the pair against, and no row. Nor between the pairs of two views of the camera: the
+ * detector's boxes of one car are a fifth narrower in its narrow view than in its wide one, lamps and box alike (the
+ * pair then agrees with its box and both are off: 17:56:26 on 1 December 2026). */
 static int x_aux_rows(const RXc *xc, const RSens *sen, const double *row, const double *xr, const double *d,
                       const double *pose, XAux *out)
 {
@@ -8197,6 +8213,14 @@ static int x_aux_rows(const RXc *xc, const RSens *sen, const double *row, const 
         o->c = 0.0;
         o->z = (d[D_LSEP] - log(fabs(ca)) - xr[X_LS]) / dt;
         o->R = (d[D_LSEPR] + xr[X_LSR]) / (dt * dt);
+        if (XC_LRC(c) > 0.0) {
+            double key = sen->cover ? floor(sen->gmin + 0.5) + 1.0 : 1.0;      /* (x_view_key) */
+            if (d[D_WOK] > 0.0 && d[D_W] > 0.0 && xr[X_LSW] != 0.0 && floor(-xr[X_LSW] / 16.0) == key) {
+                double dd = o->z * dt - (log(d[D_W]) - (xr[X_LSW] + 16.0 * key));
+                o->R = (pymax(d[D_LSEPR] + xr[X_LSR], XC_LRC(c) * XC_LRC(c)) + dd * dd) / (dt * dt);
+            } else
+                n--;
+        }
     }
     if (lamp && fabs(ca) >= 0.6) {
         XAux *o = &out[n++];
@@ -10812,6 +10836,8 @@ static int32_t h_detchild(Scan *s, int a, int j)
                 xr[X_LS] = d[D_LSEP] - log(ca);
                 xr[X_LST] = s->t;
                 xr[X_LSR] = d[D_LSEPR];
+                if (XC_LRC(c) > 0.0)
+                    xr[X_LSW] = (d[D_WOK] > 0.0 && d[D_W] > 1e-6 && d[D_W] < 1.0) ? log(d[D_W]) - 16.0 * x_view_key(&s->sen) : 0.0;
             }
         }
         xr[X_LOWRUN] = low ? xr[X_LOWRUN] + 1.0 : 0.0;
@@ -10959,6 +10985,8 @@ static int h_birth(Scan *s, int j)
                 xr[X_LS] = d[D_LSEP] - log(ca);
                 xr[X_LST] = s->t;
                 xr[X_LSR] = d[D_LSEPR];
+                if (XC_LRC(s->xc->c) > 0.0)
+                    xr[X_LSW] = (d[D_WOK] > 0.0 && d[D_W] > 1e-6 && d[D_W] < 1.0) ? log(d[D_W]) - 16.0 * x_view_key(&s->sen) : 0.0;
             }
         }
     } else if (H->X != NULL)
@@ -11756,6 +11784,80 @@ static PyObject *hyp_leaves(PyObject *self, PyObject *arg)
         PyList_SetItem(l, k, o);
     }
     return l;
+}
+
+/* Hyp.doubt(S, handles, cos, sin) -> [None | (var vx, var vy, p stand)] per object: what its other hypotheses say
+ * against its primary's (docs/RADAR.md, section 16). An object is put out as its primary, the leaf it has in the
+ * best story of its cluster; where the stories disagree on whose a detection was that leaf is the likelier of
+ * several, and its velocity is one story's. Per object with more than one leaf: the spread of the leaves'
+ * velocities about the primary's, weighed by the leaves' probabilities among the stories that have the object,
+ * along and across the car's axis (cos, sin of its heading); and "it stands" (as the message has it: the standing
+ * hypothesis and what of the moving ones is at rest) over the leaves. None: one leaf, nothing to add. */
+static PyObject *hyp_doubt(PyObject *self, PyObject *args)
+{
+    Hyp *H = (Hyp *)self;
+    PyObject *oS, *oh, *res = NULL;
+    double ch, sh;
+    if (!PyArg_ParseTuple(args, "OOdd", &oS, &oh, &ch, &sh))
+        return NULL;
+    View vS;
+    Py_ssize_t cap;
+    if (store_get(oS, &vS, &cap) < 0)
+        return NULL;
+    if (!PyList_Check(oh) || cap < H->cap) {
+        PyErr_SetString(PyExc_ValueError, "Hyp.doubt: a list of handles and the state array");
+        goto done;
+    }
+    const double *A = (const double *)vS.b.buf;
+    Py_ssize_t n = PyList_Size(oh);
+    res = PyList_New(n);
+    if (res == NULL)
+        goto done;
+    for (Py_ssize_t i = 0; i < n; i++) {
+        long h = PyLong_AsLong(PyList_GetItem(oh, i));
+        HTrack *t = (h == -1 && PyErr_Occurred()) ? NULL : h_get(H, h);
+        if (t == NULL) {
+            Py_CLEAR(res);
+            goto done;
+        }
+        PyObject *o = NULL;
+        if (t->nleaf > 1 && t->cl >= 0 && t->primary >= 0) {
+            const HCl *c = &H->cl[t->cl];
+            int col = -1;
+            for (int k = 0; k < c->nt; k++)
+                if (c->tr[k] == h)
+                    col = k;
+            const double *xp = A + (Py_ssize_t)t->primary * RROW + RO_X;
+            double W = 0.0, sx = 0.0, sy = 0.0, ps = 0.0;
+            for (int k = 0; col >= 0 && k < t->nleaf; k++) {
+                double w = 0.0;
+                for (int g = 0; g < c->ng; g++)
+                    if (c->lf[(size_t)g * c->nt + col] == t->leaf[k])
+                        w += exp(c->lw[g]);
+                const double *row = A + (Py_ssize_t)t->leaf[k] * RROW, *m = row + RO_MU;
+                double dvx = row[RO_X + R_VX] - xp[R_VX], dvy = row[RO_X + R_VY] - xp[R_VY];
+                double a = ch * dvx + sh * dvy, b = -sh * dvx + ch * dvy;
+                double q0 = r_still(row + RO_XS + RN, row + RO_PS + RNN, t->kin[3]);
+                double q1 = r_still(row + RO_XS + 2 * RN, row + RO_PS + 2 * RNN, t->kin[3]);
+                W += w;
+                sx += w * a * a;
+                sy += w * b * b;
+                ps += w * pymin((m[0] + m[1] * q0) + m[2] * q1, 1.0);
+            }
+            if (W > 0.0 && (o = Py_BuildValue("(ddd)", sx / W, sy / W, ps / W)) == NULL) {
+                Py_CLEAR(res);
+                goto done;
+            }
+        }
+        if (o == NULL) {
+            o = Py_None;
+            Py_INCREF(o);
+        }
+        PyList_SetItem(res, i, o);
+    }
+done:
+    view_drop(&vS);
+    return res;
 }
 
 /* Hyp.start(S, row_values, kin, vehicle, id) -> (handle, row): an object put in from outside (tests, tools): one
@@ -13771,6 +13873,7 @@ static PyMethodDef hyp_methods[] = {
     {"rows", hyp_rows_of, METH_O, "every row of an object, the primary first"},
     {"chain", hyp_chain, METH_O, "the primary's rows from now back"},
     {"leaves", hyp_leaves, METH_O, "an object's hypotheses and their probabilities"},
+    {"doubt", hyp_doubt, METH_VARARGS, "per object: what its other hypotheses say against its primary's velocity"},
     {"start", hyp_start, METH_VARARGS, "an object put in from outside"},
     {"info", hyp_info, METH_NOARGS, "knobs, sizes, counters"},
     {"clusters", hyp_clusters, METH_NOARGS, "the clusters' tables"},
