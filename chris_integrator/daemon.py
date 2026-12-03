@@ -17,6 +17,11 @@
                             default: `ego_state`, `tracks`, `lead`)
       the recorder          <config dir>/recorder.json
 
+Between the input channels and the plug-ins: the input queue (io/ingest.py, <config dir>/ingest.json). Every
+message waits there for the mixer, per source and type, at most `max_lag_s` (0.3 s) of frames deep; the mixer
+takes the oldest stamp first, and what it has no time for is dropped unparsed and counted (`/v2/health`
+"ingest", topic `ingest`), instead of being said seconds late as if fresh.
+
 JSON lines over Unix stream sockets (the stack's convention). A slow client is cut at 1 MiB of backlog.
 
 Stopping (SIGTERM from the service manager, Ctrl-C). The signal sets an event in the loop; it never interrupts a
@@ -40,6 +45,7 @@ import time
 
 from . import native
 from .io.vehicle_input import VehicleInput
+from .io.ingest import MAX_LAG_S, SLOW_MESSAGE_S, Ingest
 from .io.sockets import LINE_LIMIT, LineServer, Reader, parse_line_trimmed
 from .stack import build
 
@@ -50,6 +56,11 @@ LEGACY_SOCKETS = ("ego", "vehicle")
 STATE_SAVE_S = 120.0            # the carried state is written this often while running
 STOP_STEP_S = 2.0               # limit of each step of letting the clients go
 STOP_HARD_S = 6.0               # a process still there this long after the stop signal ends itself
+WATCH_S = 0.1                   # the loop watch's period: how late it wakes is how long the loop was held
+# the daemon's own channel: what it says about its input (io/ingest.py)
+DAEMON = (("ingest", "ingest", "status", "periodic", True,
+           "the daemon's input queue once a second: state (ok / shedding), the mixer's load, what waits, what was "
+           "dropped, bad and cut lines, reconnects, the loop's hold-ups"),)
 
 
 def load_config(path):
@@ -78,6 +89,16 @@ class Daemon:
         self.vin = VehicleInput(vcfg, calibration=self._calibration)
         self.mixer.services["vehicle_store"] = self.vin.store    # the driver log reads the signals as they were fed
         self.mono_ns = mono_ns or time.monotonic_ns
+        # every message's way into the mixer (io/ingest.py): a bounded queue per source and type, oldest stamp first.
+        # <config dir>/ingest.json {"max_lag_s": 0.3}: how far behind a source the mixer may get before the oldest
+        # waiting frames are dropped
+        icfg = load_config(os.path.join(config_dir, "ingest.json")) if config_dir else {}
+        lag = icfg.get("max_lag_s")
+        self.ingest = Ingest(self.on_message, lag if isinstance(lag, (int, float)) and lag > 0 else MAX_LAG_S,
+                             mono_ns=self.mono_ns)
+        self._feed = self.ingest.source("vehicle_feed")       # the vehicle input API (feed.sock, POST /v2/vehicle)
+        self.stack.add_channel("daemon", DAEMON, info="chris-integrator's own status")
+        self._status_seq = 0
         self.readers = {}
         self.out = LineServer(os.path.join(rundir, "integrator.sock"), streams=None)
         self.out_default = set(out_streams)
@@ -148,7 +169,7 @@ class Daemon:
         """One feeder message: None, or the reason it was rejected (the error reply)."""
         outs, err = self.vin.on_message(m, self.mono_ns(), time.time_ns(), key)
         for im in outs:
-            self.on_message(im)
+            self.ingest.put_msg(self._feed, im)
         return err
 
     def feed_messages(self, msgs):
@@ -204,8 +225,37 @@ class Daemon:
         while True:
             m = self.vin.tick(self.mono_ns(), time.time_ns())
             if m is not None:
-                self.on_message(m)
+                self.ingest.put_msg(self._feed, m)
             await asyncio.sleep(period)
+
+    def ingest_status(self):
+        """The `ingest` topic: the input queue's numbers of the last second (io.ingest.Ingest.status)."""
+        self._status_seq += 1
+        return dict({"type": "ingest", "seq": self._status_seq, "ts_mono_ns": self.mono_ns(), "ts_real_ns": time.time_ns()},
+                    **self.ingest.status())
+
+    async def watch(self, period=WATCH_S):
+        """The loop watch: wakes every `period`; how late it wakes is how long something held the event loop (a
+        message in the mixer, or anything else that does not return to the loop). Publishes `ingest` once a
+        second."""
+        clock, ing = self.ingest.clock, self.ingest
+        said = due = clock()
+        while True:
+            t = clock()
+            await asyncio.sleep(period)
+            now = clock()
+            held = now - t - period
+            ing.drain_all()                         # (and the input queue learns that the loop came by)
+            if held > 0.02:
+                if held <= ing.max_lag_ns / 1e9:    # (a longer one the queue has noted itself)
+                    ing.note_loop(held, now)
+                if held > SLOW_MESSAGE_S and now - said > 10.0:
+                    said = now
+                    log.warning("chris-integrator: the event loop was held for %.2f s (load %.2f, %d messages waiting)",
+                                held, ing.load(now), ing.waiting)
+            if now >= due:
+                due = max(due + 1.0, now)
+                self.on_message(self.ingest_status())
 
     def stop(self):
         """Ask the daemon to stop (from the loop's thread: a signal handler, a test)."""
@@ -289,7 +339,9 @@ class Daemon:
                 pass
             feed_srvs.append(await asyncio.start_unix_server(self.feed_client, path=p, limit=LINE_LIMIT))
             os.chmod(p, 0o666)
-        tasks = [asyncio.create_task(self.vehicle_ticks()), asyncio.create_task(self.state_saver())]
+        tasks = [asyncio.create_task(self.vehicle_ticks()), asyncio.create_task(self.state_saver()),
+                 asyncio.create_task(self.ingest.run()), asyncio.create_task(self.watch())]
+        n_own = len(tasks)
         for i, (d, socks) in enumerate(self.sources):
             inst = None if i == 0 else os.path.basename(d.rstrip("/"))
             if inst is not None:
@@ -297,8 +349,8 @@ class Daemon:
                 self.stack.add_channel("roadsense@" + inst, ROADSENSE, instance=inst, info="a further chris-roadsense instance")
             for s in socks:
                 name = s[:-5] if s.endswith(".sock") else s
-                r = Reader(os.path.join(d, name + ".sock"), lambda m, ln, inst=inst: self.on_message(m, ln, inst), name,
-                           parse=parse_line_trimmed if self.stack.trim_road else None)
+                r = Reader(os.path.join(d, name + ".sock"), self.ingest, name,
+                           parse=parse_line_trimmed if self.stack.trim_road else None, instance=inst)
                 if i == 0:
                     self.readers[name] = r
                 tasks.append(asyncio.create_task(r.run()))
@@ -306,7 +358,8 @@ class Daemon:
         if self.http:
             from aiohttp import web
             from .io.http import make_app
-            app = make_app(self.stack, self.readers, self.datadir, self.feed_messages, self.recorder, self.roadsense_http)
+            app = make_app(self.stack, self.readers, self.datadir, self.feed_messages, self.recorder, self.roadsense_http,
+                           ingest=self.ingest)
             app["stop_step_s"] = self.stop_step_s
             runner = web.AppRunner(app, access_log=None)
             await runner.setup()
@@ -315,7 +368,7 @@ class Daemon:
             pl = slot.plugin
             if getattr(pl, "remote", False) and not pl.sync and pl.fileno() is not None:
                 loop.add_reader(pl.fileno(), pl.pump)
-        log.info("chris-integrator: %d source sockets, %d plug-ins (%s), state size %d, http %s", len(tasks) - 2,
+        log.info("chris-integrator: %d source sockets, %d plug-ins (%s), state size %d, http %s", len(tasks) - n_own,
                  len(self.mixer.order), ", ".join(s.name for s in self.mixer.order), self.integ.model.n, self.http)
         # what start-up built lives as long as the process: out of the collector's sight from here on. A collection
         # of the older generations otherwise walks all of it, and stalls a frame by tens of milliseconds on a

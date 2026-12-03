@@ -76,11 +76,12 @@ def calibration_summary(c):
 class Api:
     """What the handlers read: the stack, the per-socket readers (for `daemons`), sign history, range scans."""
 
-    def __init__(self, stack, readers=None, datadir=None, feed=None, recorder=None):
+    def __init__(self, stack, readers=None, datadir=None, feed=None, recorder=None, ingest=None):
         self.stack, self.mixer, self.bus = stack, stack.mixer, stack.mixer.bus
         self.readers = readers if readers is not None else {}      # daemon name -> io.sockets.Reader
         self.feed = feed                   # callable(list of feeder messages) -> {"accepted", "rejected"}
         self.recorder = recorder
+        self.ingest = ingest               # io.ingest.Ingest of a daemon: the input queue's health
         self.objects = {}                  # range sensor id -> its last `objects` message
         self.subscribers = set()           # callables(stream, line) that take every public stream
         self._by_topic = {}                # stream -> [callable(stream, line)]: subscribers of named streams
@@ -156,6 +157,10 @@ class Api:
             else:
                 topics[t] = self.rate(t, (m.get("rate") or {}).get("latency_ms"))
         g["topics"] = topics
+        if self.ingest is not None:        # the integrator's own load is not the governor's to see (it reads
+            st = self.ingest.status(window=10.0)   # temperatures): said beside it
+            g["integrator"] = {"state": st["state"], "load": st["load"], "wait_ms": st["wait_ms"],
+                               "dropped_lately": st["dropped_lately"]}
         return g
 
     def vehicle_summary(self):
@@ -229,6 +234,8 @@ class Api:
             "governor": self.governor_health(),
             "battery": battery(),
             "recorder": self.recorder.status() if self.recorder is not None else None,
+            # the input queue in front of the mixer (io/ingest.py): load, what waits, what was dropped or broken
+            "ingest": self.ingest.health() if self.ingest is not None else None,
             "mixer": {"plugins": {p["name"]: dict(p["health"], enabled=p["enabled"], errors=p["errors"],
                                                   ms_per_call=p["ms_per_call"]) for p in self.mixer.describe()["plugins"]}},
         }

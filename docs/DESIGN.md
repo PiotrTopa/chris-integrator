@@ -869,6 +869,21 @@ moves messages and holds no logic. In the stack:
 No channel is required: a plug-in whose input has no producer reports `idle` with the reason and the rest
 runs.
 
+**The input queue (`io/ingest.py`, since 3 December 2026).** In the daemon every message of the `roadsense`
+and `vehicle` channels waits for the mixer in a queue per source and message type (the lines unparsed), and a
+pump hands them over one at a time, the one that should have arrived first (stamp plus its source's usual
+transit time) first, returning to the event loop in between. The sockets are emptied whenever they are
+readable and before each message, so a producer's writes never wait for the mixer. A queue of state samples
+(`road`, `lights`, `signs`, `camera`, `env`, `governor`, `ego`, `vehicle`, `gnss`, `objects`) holds at most
+`max_lag_s` (0.3 s, `<config dir>/ingest.json`): the older ones are dropped unparsed and counted. That is the
+daemon's load shedding: a mixer that needs more than a second for a second of input (measured on the
+reference phone in dense traffic: 1.3-2.0 s, section 14.7) handles the newest and says so, instead of
+handling everything late. After a hold-up of the loop itself, lines that come late are held back for 0.5 s
+until a fresher one of their queue replaces them. Events (`calib`, the feeder's `reset`) are never dropped.
+What happened is in `/v2/health` (`ingest`) and the `ingest` topic (TOPICS.md); the fault table of this path
+is in FAULTS.md ("The daemon's own input"). A tool or test that calls the daemon without its loop delivers
+straight to the mixer.
+
 ### 14.3 The plug-in contract
 
 A plug-in is a box that takes named streams and puts named streams back (`mixer/plugin.py`). It **declares**

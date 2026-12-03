@@ -7,6 +7,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -147,8 +149,8 @@ class RecorderTest(unittest.TestCase):
         r = self.rec(max_mb=1)
         self.clock.t += 1
         r.on_message("env", "{\"type\":\"env\"}")
+        r.close()                                             # (the walk over the sessions is the writer thread's)
         self.assertEqual(sorted(os.listdir(base)), ["20261102-080000", os.path.basename(r.dir)])
-        r.close()
 
     def test_a_failing_disk_stops_the_recording_not_the_caller(self):
         blocker = os.path.join(self.tmp.name, "file")
@@ -277,6 +279,73 @@ class TestRoadLine(unittest.TestCase):
             if k % 50 == 9:
                 m["lane_lines"][0]["y"][3] = None
             self.assertEqual(slim_road_line(m), json.dumps(slim_road(m), separators=(",", ":")))
+
+
+class LoopTest(unittest.TestCase):
+    """The recorder is called from the daemon's event loop for every message: nothing of it may wait for the disk."""
+
+    def test_the_walk_over_old_sessions_and_the_picture_copy_do_not_run_in_the_caller(self):
+        """The recorder is called from the daemon's event loop for every message: on the car the walk over
+        19 500 recorded files took 0.6-0.9 s every five minutes, in the caller."""
+        from chris_integrator.io import recorder as R
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        preview = os.path.join(tmp.name, "preview.jpg")
+        with open(preview, "wb") as f:
+            f.write(b"\xff\xd8jpeg\xff\xd9")
+        t = [0.0]
+        r = R.Recorder({"dir": os.path.join(tmp.name, "rec")}, preview, clock=lambda: t[0], wall=lambda: 1794860000.0 + t[0])
+        where = []
+        prune, copy = r.prune, R.shutil.copyfile
+
+        def slow_prune():
+            where.append(("prune", threading.current_thread().name))
+            time.sleep(0.3)
+            prune()
+
+        def slow_copy(a, b):
+            where.append(("copy", threading.current_thread().name))
+            time.sleep(0.3)
+            return copy(a, b)
+        r.prune = slow_prune
+        R.shutil.copyfile = slow_copy
+        self.addCleanup(setattr, R.shutil, "copyfile", copy)
+        worst = 0.0
+        for k in range(8):
+            t[0] += 301.0                                            # every call is due a prune and a picture
+            t0 = time.perf_counter()
+            r.on_message("camera", json.dumps({"type": "camera", "seq": k + 1}))
+            worst = max(worst, time.perf_counter() - t0)
+        self.assertLess(worst, 0.1, "the caller waited for the recorder's disk work")
+        r.close()
+        self.assertEqual({w for _, w in where}, {"recorder"})
+        self.assertEqual(sorted(k for k, _ in where).count("prune"), 8)
+        self.assertEqual(r.status()["frames"], 8)
+
+    def test_a_writer_that_does_not_keep_up_loses_lines_and_does_not_hold_the_caller(self):
+        from chris_integrator.io import recorder as R
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        t = [0.0]
+        r = R.Recorder({"dir": os.path.join(tmp.name, "rec"), "frame_every_s": 0}, None, clock=lambda: t[0],
+                       wall=lambda: 1794860000.0 + t[0])
+        r.on_message("env", "{\"type\":\"env\"}")
+        gate = threading.Event()
+        write = r.fh.write
+        r.fh.write = lambda s: (gate.wait(), write(s))[1]               # a disk that does not answer ...
+        timer = threading.Timer(3.0, gate.set)                         # ... for 3 s
+        timer.start()
+        self.addCleanup(timer.cancel)
+        t0 = time.perf_counter()
+        for k in range(5000):
+            t[0] += 0.001
+            r.on_message("env", "{\"type\":\"env\",\"seq\":%d}" % k)
+        took = time.perf_counter() - t0
+        gate.set()
+        r.close()
+        self.assertLess(took, 2.0)
+        self.assertGreater(r.status()["lost"], 500)
+        self.assertEqual(r.status()["lost"] + r.status()["messages"], 5001)
 
 
 if __name__ == "__main__":

@@ -229,3 +229,43 @@ both modes. On 12 healthy simulated drives (38 minutes) either mode raises one f
 before: 8 faults: detected 6, isolated correctly 3, wrong source blamed 0, no output confidently wrong 3; confidently-wrong output time in all 45 s
 
 after: 8 faults: detected 6, isolated correctly 3, wrong source blamed 0, no output confidently wrong 4; confidently-wrong output time in all 29 s
+
+## The daemon's own input (lines, sockets, a mixer that is behind)
+
+Not a sensor fault: what the daemon does when its own input path is in trouble. Until 3 December 2026 none of
+these was counted or published, and three of them cost the stream.
+
+What happened on the reference car on 2 December 2026 (three times within two minutes, in dense traffic): the
+mixer needed 1.3-2.0 s for a second of input (the car's tree and configuration replayed on the phone itself: 59 %
+of a core at the median of that drive, 92 % at the 90th percentile, above 100 % in 73 of 999 s, among them the
+three spells in question). Nothing between the sockets and the mixer had a bound, so the daemon fell behind:
+0.3 s, 1 s, ... 6 s on the road model's socket, less on the others. modeld's publisher drops a client with more
+than 1 MiB queued, wherever in a line the socket stands: the reader saw a cut line ("bad JSON line (5688
+bytes)"; a `road` line has 15 kB), reconnected, and the 5 s of frames in modeld's queue were gone (7.5 / 6.8 /
+8.1 s without `road`). Meanwhile every output was 1-6 s old and said as fresh, and because the sources were
+behind by different amounts their outputs' stamps ran backwards by up to 4.7 s. The load governor saw nothing:
+it reads temperatures, and the phone was 17-23 K below its limit.
+
+The table: `tools/ingest_stress.py` (recorded input at its own pace over real sockets into the daemon, a
+publisher that behaves as chris-roadsense's, the mixer slowed, faults put into the stream); `tests/test_ingest.py`
+asserts each row on a synthetic stream. "Before" is the tree the car ran (ec0775e).
+
+| fault | before | after | where it shows |
+|---|---|---|---|
+| the mixer is behind its input (wire capture, `road` + 80 ms: 1.2 s of work a second, 45 s) | the producer cut the reader after 29 s with 1.06 MiB queued; cut line logged as bad JSON; `road` gap 6.1 s; outputs up to 5.9 s old (median 2.4 s) | never cut; `road` gap 0.2 s; outputs at most 0.5 s old (median 0.4 s); 126 of 684 `road` lines dropped unparsed | `ingest.state: shedding`, `load`, `dropped`, `wait_ms`; log lines at the start and the end of the spell |
+| the drive's input of 14:03:10-14:04:28 (where the first spell begins) on the reference phone at its own pace, nothing slowed | outputs up to 6.7 s old (median 1.0-1.5 s); `radar` stamps backwards 528 times, by up to 4.3 s (the input ends before the producer's limit is reached) | at most 0.6 s old (median 0.12-0.23 s); no stamp backwards; 46 of 1028 `road`, 32 of 884 `ego` dropped unparsed; mixer load 0.9-1.0 for most of the minute | as above |
+| the same on the drive's input of 14:03:10-14:04:28, mixer 9 times slower than a laptop's | cut 3 times; `road` gap 14.5 s; outputs up to 9.5 s old; `radar` stamps backwards 305 times, by up to 4.5 s | never cut; gap 0.2 s; at most 0.5 s old; stamps backwards twice by 0.09 s (the sources' own latencies) | as above |
+| a line that is not JSON (not UTF-8) | logged, skipped, stream goes on | the same, counted | `bad`, `last_event: bad_line`; the log line has the line's head and tail |
+| a line cut short (half a line, then the newline) | logged as bad JSON, stream goes on | the same, counted | `bad` |
+| a connection closed inside a line (a producer's backlog limit, a producer that stops) | logged as bad JSON; reconnect | counted as what it is; reconnect | `partial`, `reconnects`, `last_event: partial_line` |
+| one line of 20 MiB | the reader's limit (16 MiB) ended the connection: reconnect, 0.4 s without `road` | skipped up to its newline without being kept; no reconnect | `oversized` |
+| a NaN where a number stands | parsed (Python's reader takes NaN) and handed to the mixer | the same: not a fault of the line; what a box does with it is that box's business | - |
+| the event loop held for 2 s (a blocking call) | everything the sources buffered was handled afterwards, up to 2.0 s old | the buffered lines are dropped unparsed (26 `road`), nothing older than 0.4 s is handled | `holdups`, `loop_ms`, `last_event: loop_held`; log line |
+| the recorder's walk over its old sessions (every 300 s; 0.6 s for 19 500 files on the phone) | ran in the event loop: the daemon's 20 Hz tick was 0.8-0.9 s late at +300 s, +600 s, ... of both drives | runs on the recorder's writer thread, as does the copy of the camera's picture | (`loop_ms` would show it) |
+| a disk that does not answer | after 4096 queued lines the recorder held the event loop | lines are lost and counted, the loop is not held | `recorder.lost` |
+
+What this cannot do. It does not make the mixer faster: when the mixer cannot keep up, frames are dropped
+(in the first row 18 % of `road`), and the tracker and the alerts work on fewer frames; that is said, not
+hidden. The bound holds while a source goes on writing: what it wrote last before stopping is worked off with
+nothing newer to replace it. The load governor of chris-roadsense still sheds on temperature only; the
+integrator's load is beside it in `/v2/health` (`governor.integrator`), not an input of it.

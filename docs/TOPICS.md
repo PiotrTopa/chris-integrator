@@ -59,7 +59,7 @@ to the debug face (`--roadsense-http`). `POST /v2/vehicle` goes to the integrato
 | `POST /v2/vehicle`, `POST /v2/position` | vehicle input API over HTTP (body: one message, a JSON array, or JSON lines), forwarded to mapd's `position.sock`; answers `{"api":1,"accepted":n,"rejected":[...]}`, 503 without mapd |
 | `GET /v2/camera` | latest `camera` message + ring header fields |
 | `GET /v2/governor`, `POST /v2/governor` | the load governor (below, "Load governor"): state, and holding a shed level by hand |
-| `GET /v2/health` | `governor` (shed level, what is shed, headroom, per-topic rate / latency / degraded marker); `road_model` (`model`: `vision` or `supercombo`, `fallback`, `plan`: whether `road` carries one, `plan_age_ms`, `policy_hz`, `policy_ms`); `calibration` (the camera calibration modeld warps with: `source` `config` or `auto`, `pitch`, `yaw`, `roll`, `height_m`, and `online`: the estimate's `state`, `applied`, `pitch`, `yaw`, `off_config_deg` = how far calib.json is from it, `spread_deg`, `error_deg`, `blocks`; section Calibration); per-daemon: connected, last message age, fps, latency (`model_ms`, `detect_ms`, `env_ms`), current `env` labels, `speed_limit` summary, `rules` summary (short strings: in effect / recent / ahead), `lights_ms` and the ego light, `map` (position state, availability, pack date, matched road, map limit, mapd CPU share), `fused` (limit and source, place, lanes, tunnel) and `vehicle` (feeders, fresh signals, yaw source, range sensors) summaries; CPU temp, battery |
+| `GET /v2/health` | `ingest` (the daemon's input queue, below: "The daemon's input queue"); `daemons.<name>` also carries that socket's counters (`lines`, `delivered`, `dropped`, `dropped_by_type`, `bad`, `partial`, `oversized`, `reconnects`); `governor.integrator` (`state`, `load`, `wait_ms`, `dropped_lately` of the input queue over 10 s: the integrator's own load, which the governor does not read); `recorder.lost` (lines not written because the writer was 4096 lines behind); `governor` (shed level, what is shed, headroom, per-topic rate / latency / degraded marker); `road_model` (`model`: `vision` or `supercombo`, `fallback`, `plan`: whether `road` carries one, `plan_age_ms`, `policy_hz`, `policy_ms`); `calibration` (the camera calibration modeld warps with: `source` `config` or `auto`, `pitch`, `yaw`, `roll`, `height_m`, and `online`: the estimate's `state`, `applied`, `pitch`, `yaw`, `off_config_deg` = how far calib.json is from it, `spread_deg`, `error_deg`, `blocks`; section Calibration); per-daemon: connected, last message age, fps, latency (`model_ms`, `detect_ms`, `env_ms`), current `env` labels, `speed_limit` summary, `rules` summary (short strings: in effect / recent / ahead), `lights_ms` and the ego light, `map` (position state, availability, pack date, matched road, map limit, mapd CPU share), `fused` (limit and source, place, lanes, tunnel) and `vehicle` (feeders, fresh signals, yaw source, range sensors) summaries; CPU temp, battery |
 | `GET /v2/frame.jpg` | current preview JPEG |
 | `GET /preview` | MJPEG stream with lane lines, path, leads, sign boxes and traffic lights (box in the state colour, the ego light thick with its distance) drawn on top; HUD lines IN EFFECT / RECENT / AHEAD from the `rules` topic |
 | `GET /ws` | WebSocket; every message from every daemon, as-is (`lights` with the api's annotation, `signs` with its context flags), plus the api's own `speed_limit`, `rules`, `fused`, `ego_state`, `lead`, `lanes` and `view`; mapd's `ego` (the car's motion, while a feeder sends it), `vehicle` and `objects` pass through like every daemon message; `?topics=road,signs,env,speed_limit,rules,lights,map,fused,lead,lanes,view,ego,vehicle,objects` filters. Per road frame the order is `road`, `lead`, `lanes`, `view`: a consumer that needs one frame complete waits for `view` |
@@ -1230,6 +1230,32 @@ slow lead the car closes on, and a pedestrian walking into the lane, false.
 
 `tools/decide_replay.py CAPTURE | --scenario NAME`: what each alert would have done on a recorded drive or
 simulated scenarios: episodes, stages, lead time before the object's closest approach, false-alert candidates.
+
+### The daemon's input queue: topic `{"type":"ingest", ...}` and `health.ingest` (`ingest.json`)
+
+Between the sources' sockets (and the vehicle feed) and the mixer every message waits in a bounded queue
+(`chris_integrator/io/ingest.py`; DESIGN.md 14.2; the faults of this path: FAULTS.md, "The daemon's own input").
+The daemon publishes the queue's numbers once a second as the status topic `ingest` (public: on `/ws` as any stream; recorded) and over 10 s in `GET /v2/health` -> `ingest`.
+
+| field | meaning |
+|---|---|
+| `state` | `ok`; `shedding`: messages were dropped unhandled in the window, or a spell of dropping has not ended (it ends when nothing waits and nothing was dropped for a second) |
+| `load` | share of the window the mixer spent on messages; 1.0 is a mixer that cannot keep up with its input |
+| `waiting` | messages in the queue now |
+| `wait_ms` | the longest a message waited in the queue before the mixer took it, in the window |
+| `loop_ms` | the longest the event loop was held up, in the window (a message that took that long, or a blocking call) |
+| `dropped` | `{type: n}`: messages dropped unhandled since the start (the oldest of a queue that held more than `max_lag_s`; lines that came late after a hold-up) |
+| `dropped_lately` | ... in the window |
+| `bad` | lines that were not JSON (skipped; the stream goes on) |
+| `partial` | connections that ended inside a line (the producer cut this reader off, or stopped) |
+| `oversized` | lines longer than 1 MiB, skipped up to their newline |
+| `reconnects` | connections to source sockets beyond each socket's first |
+| `episodes`, `holdups` | spells of dropping; times the loop was held for longer than `max_lag_s` |
+| `health.ingest` only: `window_s`, `max_lag_s`, `last_event` (`what`: `dropped` / `bad_line` / `partial_line` / `oversized_line` / `loop_held` / `slow_message`, with `source`, `type`, `n`, `bytes`, `ms`, `age_s` as they apply), `sources` (the counters per socket and for `vehicle_feed`) | |
+
+`<config dir>/ingest.json`: `{"max_lag_s": 0.3}`: how much of a source's newest input (in its stamps) may wait;
+what is older is dropped. On a healthy system `state` is `ok`, `load` well below 1 (the reference phone: 0.6 at
+the median of a drive), `dropped` empty, `wait_ms` a few tens.
 
 ### The stack's pace: which radar messages `predict` and `decide` look at (`pace.json`)
 
