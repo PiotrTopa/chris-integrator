@@ -363,18 +363,30 @@ class Filter:
         for j, kinds, sj in js:
             age = ages[j]
             if age is None:
+                # no row of these kinds in the window: the nearest entry with one, before and after it (a kind
+                # that has not been measured for a second walks every entry of that second: whether a set of
+                # rows holds one of the kinds is found once per distinct set)
+                has = {}
                 for k in range(wl - 1, lo - 1, -1):
                     u = entries[k].usedq
-                    if u and (kinds is None or any(q in kinds for q, _ in u)):
-                        age = abs(entries[k].t - T)
-                        break
+                    if u:
+                        ok = True if kinds is None else has.get(u) if type(u) is tuple else any(q in kinds for q, _ in u)
+                        if ok is None:
+                            ok = has[u] = any(q in kinds for q, _ in u)
+                        if ok:
+                            age = abs(entries[k].t - T)
+                            break
                 for k in range(wh, hi):
                     u = entries[k].usedq
-                    if u and (kinds is None or any(q in kinds for q, _ in u)):
-                        d = abs(entries[k].t - T)
-                        if age is None or d < age:
-                            age = d
-                        break
+                    if u:
+                        ok = True if kinds is None else has.get(u) if type(u) is tuple else any(q in kinds for q, _ in u)
+                        if ok is None:
+                            ok = has[u] = any(q in kinds for q, _ in u)
+                        if ok:
+                            d = abs(entries[k].t - T)
+                            if age is None or d < age:
+                                age = d
+                            break
             for d, src in carried[j] or ():
                 if d <= window_s:
                     sj.add(src)
