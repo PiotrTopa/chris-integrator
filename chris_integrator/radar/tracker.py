@@ -1541,9 +1541,11 @@ class Tracker:
             for o in gone + keep:                        # an object that has left the view, or is gone: its size is said
                 if not o.sized and (o.state == "memory" or o.id not in kept):
                     self._size_learn(o)
+        ended = set()
         for o in gone:
             self._remember(o, T)
-            self._drop(o)
+            if o.h not in ended:                         # (a drop before it in this list may have ended it: _drop)
+                ended |= self._drop(o)
         if len(self.real_ids) > 4096:
             self.real_ids = {o.id for o in keep if o.state != "tentative"}
             self._memrows.clear()
@@ -1717,18 +1719,23 @@ class Tracker:
         return best[1]
 
     def _drop(self, o):
-        """The object taken out of the hypotheses (it is no longer in `objects`); what ends with it ends too."""
+        """The object taken out of the hypotheses (it is no longer in `objects`); what ends with it ends too.
+        Its cluster is settled anew at the hypotheses' present level (chris_native.c h_settle): the N-scan pruning a
+        scan that left this cluster out has not done yet (the lead's scan takes only the objects about its return)
+        is done now, and another object of the cluster that is then in no story ends here. Returns the handles of
+        those: such an object is taken out of `objects`, and a caller dropping several objects from a list made
+        before must not drop it again (its handle is free; Hyp.drop raises on it)."""
         self.by_h.pop(o.h, None)
         dead = set(self.hyp.drop(self.store.a, o.h)) - {o.h}
         if dead:
-            for q in self.objects:
-                if q.h in dead:
-                    self.by_h.pop(q.h, None)
+            for h in dead:
+                self.by_h.pop(h, None)
             self.objects = [q for q in self.objects if q.h not in dead]
         # the cluster it was of is settled anew: another leaf of a cluster-mate may be its primary now, and what the
         # hypotheses say of its existence has changed; the objects' rows of the table follow
         self.hyp.sync(self.store.tab, [q.h for q in self.objects])
         self._snap = None
+        return dead
 
     def _swept(self, T, pose, lasts):
         """The car's own body is where nothing is (`swept`, chris_native.c radar_swept): an object without a box for
@@ -1916,9 +1923,10 @@ class Tracker:
                 dead.add(new.id)
         if dead:
             self.objects = [o for o in obs if o.id not in dead]
+            ended = set()
             for o in obs:
-                if o.id in dead:
-                    self._drop(o)
+                if o.id in dead and o.h not in ended:    # (an earlier drop may have ended it: _drop)
+                    ended |= self._drop(o)
             for o in self.objects:
                 for key in [k for k in o.merge_t if k in dead]:
                     del o.merge_t[key]
