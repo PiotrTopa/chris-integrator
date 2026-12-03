@@ -28,9 +28,13 @@ objects and the alerts of a drive were only in the journal's log lines.
                         (roadsense-signs `lights_replay`, `signd_replay`) needs to say what was there to see.
 
 The file is flushed and synced to the disk every 5 s (a host that loses power keeps all but the last
-seconds). Compressing and writing happen on a thread of the recorder's own, in the order the lines came: the
-compressor works through its buffer in pieces of about 128 kB (tens of milliseconds on a phone's little core),
-and the per-message path does not wait for that. A session opened while the wall clock was wrong (a boot without a clock source) is renamed to its
+seconds). Everything that touches the disk happens on a thread of the recorder's own, in the order it was asked
+for: compressing and writing the lines (the compressor works through its buffer in pieces of about 128 kB, tens of
+milliseconds on a phone's little core), copying the camera's picture, and the walk over the old sessions that
+decides what to delete (0.6 s for 19 500 files on the reference phone: until 3 December 2026 it ran in the caller,
+the daemon's event loop, every five minutes, and every input stood for that long). The per-message path waits for
+none of it: a line is put into the writer's queue or, when 4096 lines already wait there (a disk that does not
+answer), dropped and counted (`lost` in the status), never waited for. A session opened while the wall clock was wrong (a boot without a clock source) is renamed to its
 true start time when the clock is stepped.
 
 Cost: about 40 kB/s of compressed messages (`radar`, `decide` and `governor` are 1-3 kB/s of that: 1.1 kB/s in a
@@ -126,7 +130,7 @@ class Recorder:
         self.fh = None
         self.failed = False
         self.frames_enabled = True      # the load governor switches the pictures off under heat (governor.py)
-        self.written = {"messages": 0, "frames": 0, "bytes_in": 0}
+        self.written = {"messages": 0, "frames": 0, "bytes_in": 0, "lost": 0}      # lost: the writer's queue was full
         self._last = {}             # topic -> clock of the last written message (rate caps)
         self._flush_t = 0.0
         self._frame_t = -1e9
@@ -142,17 +146,20 @@ class Recorder:
         os.makedirs(os.path.join(self.dir, "frames"), exist_ok=True)
         self.fh = gzip.open(os.path.join(self.dir, "messages.jsonl.gz"), "at", compresslevel=3)
         self._opened = (self.clock(), self.wall())
-        self._q = queue.Queue(maxsize=4096)        # (a writer that falls far behind slows the caller, never loses lines)
+        self._q = queue.Queue(maxsize=4096)        # (a writer that falls this far behind loses lines, counted: `_put`)
         self._thread = threading.Thread(target=self._writer, args=(self.fh, self._q), name="recorder", daemon=True)
         self._thread.start()
-        self.prune()
+        self._ask_prune()
         log.info("recording to %s (cap %s MB)", self.dir, self.cfg["max_mb"])
 
     _FLUSH = object()               # a mark in the writer's queue: flush the file and sync it to the disk
     _STOP = object()
+    _PRUNE = object()               # ... walk the sessions and delete the oldest beyond `max_mb`
 
     def _writer(self, fh, q):
-        """The writer thread: every line into the compressed file, in order; flush + fsync at each mark."""
+        """The writer thread: every line into the compressed file, in order; flush + fsync at each mark; a
+        picture copied (a tuple (source, destination)); the old sessions pruned. Nothing of this runs in the
+        caller."""
         while True:
             item = q.get()
             if item is self._STOP:
@@ -166,12 +173,32 @@ class Recorder:
                         os.fsync(fh.fileno())
                     except (OSError, ValueError, AttributeError):
                         pass
+                elif item is self._PRUNE:
+                    self.prune()
+                elif item.__class__ is tuple:
+                    try:
+                        shutil.copyfile(item[0], item[1])
+                        self.written["frames"] += 1
+                    except FileNotFoundError:
+                        pass            # no preview yet (camerad --no-preview, or still starting)
                 else:
                     fh.write(item)
             except (OSError, ValueError) as e:
                 if not self.failed:
                     log.warning("recorder stopped (write): %s", e)
                 self.failed = True
+
+    def _put(self, item):
+        """Into the writer's queue without waiting; False when it is full."""
+        try:
+            self._q.put_nowait(item)
+            return True
+        except queue.Full:
+            return False
+
+    def _ask_prune(self):
+        self._prune_t = self.clock()
+        self._put(self._PRUNE)
 
     def close(self, timeout=None):
         """Write what is queued and close the file. `timeout` (s): how long to wait for the writer thread (a disk
@@ -266,17 +293,22 @@ class Recorder:
         try:
             if self.fh is None:
                 self._open()
-            self._q.put(line + "\n")
-            self.written["messages"] += 1
-            self.written["bytes_in"] += len(line) + 1
+            if self._put(line + "\n"):
+                self.written["messages"] += 1
+                self.written["bytes_in"] += len(line) + 1
+            else:
+                if not self.written["lost"]:
+                    log.warning("recorder: the writer is %d lines behind (a disk that does not answer?): lines are "
+                                "lost until it catches up", self._q.maxsize)
+                self.written["lost"] += 1
             if now - self._flush_t > 5.0:
                 self._flush_t = now
-                self._q.put(self._FLUSH)
+                self._put(self._FLUSH)
                 self._redate(now)
             if mtype == "camera":
                 self._frame(now, line)
             if now - self._prune_t > 300.0:
-                self.prune()
+                self._ask_prune()
         except (OSError, ValueError) as e:
             self._fail("write", e)
 
@@ -314,15 +346,12 @@ class Recorder:
         except ValueError:
             seq = None
         dst = os.path.join(self.dir, "frames", "%s.jpg" % (seq if isinstance(seq, int) else int(now * 1000)))
-        try:
-            shutil.copyfile(self.preview_path, dst)
-            self.written["frames"] += 1
-        except FileNotFoundError:
-            pass                    # no preview yet (camerad --no-preview, or still starting)
+        self._put((self.preview_path, dst))         # copied by the writer thread
 
     # ---- retention -------------------------------------------------------
     def prune(self):
-        """Delete the oldest sessions while the recordings exceed `max_mb` (never the current one)."""
+        """Delete the oldest sessions while the recordings exceed `max_mb` (never the current one). A walk over
+        every recorded file: the writer thread's work (`_ask_prune`), not the caller's."""
         self._prune_t = self.clock()
         base = self.cfg["dir"]
         try:
