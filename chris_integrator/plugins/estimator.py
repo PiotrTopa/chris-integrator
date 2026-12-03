@@ -69,7 +69,13 @@ class Estimator(Plugin):
             self._publish(outs, msg, ctx, frame=True)
             return
         I.on_message(msg)
-        if stream in self.tick and I.camera_silent() and isinstance(msg.get("ts_mono_ns"), int):
+        if stream not in self.tick:
+            return
+        sh = ctx.service("shed")
+        # (under load the camera counts as silent later: its frames are late, not missing, and each sample
+        # published in between costs a whole pass of the radar, the prediction and the decision)
+        if I.camera_silent(sh.get("estimator.tick_silent_s") if sh is not None and sh.level else None) \
+                and isinstance(msg.get("ts_mono_ns"), int):
             # no camera frames: the ego state (and the tracks other sensors hold) still go out, at the sample rate
             self._publish(I.tick(msg["ts_mono_ns"], msg.get("ts_real_ns")), msg, ctx)
 

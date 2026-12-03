@@ -84,6 +84,7 @@ class Daemon:
         self.rundir, self.sources, self.datadir, self.http, self.roadsense_http = rundir, sources, datadir, http, roadsense_http
         self.stack = build(cfg={"estimator": cfg or {}}, config_dir=config_dir, datadir=datadir, mapper=mapper)
         self.mixer = self.stack.mixer
+        self._shed = self.mixer.services.get("shed")     # the load-following shedding, where it is switched on
         self.integ = self.mixer.plugin("estimator").integ
         vcfg = dict(load_config(os.path.join(config_dir, "vehicle_input.json")) if config_dir else {}, **(feed_cfg or {}))
         self.vin = VehicleInput(vcfg, calibration=self._calibration)
@@ -144,6 +145,9 @@ class Daemon:
 
     def _record(self, env):
         rec = self.recorder
+        sh = self._shed
+        if sh is not None:                     # under load the recorder writes its capped topics less often
+            rec.thin = sh.get("recorder.thin", 1.0) if sh.level else 1.0
         if env.stream == "governor":
             rec.frames_enabled = (env.msg.get("caps") or {}).get("record_frames", -1) != 0
         rec.on_envelope(env)

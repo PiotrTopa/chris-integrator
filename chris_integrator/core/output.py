@@ -6,7 +6,6 @@ from ..native import round                  # builtins.round (its results; the n
 from . import ego as E
 from .registry import NS
 
-TABLES_S = 0.2
 _SPEED_KINDS = ("speed", "standstill")
 _YAW_KINDS = ("yaw_rate", "standstill_w")
 
@@ -272,7 +271,7 @@ def ego_state(I, ts_mono_ns, ts_real_ns=None):
            tuple(sorted(qfs)) if qfs else (), tuple(sorted(dsps)) if dsps else (), len(I.fdi.findings), len(I.fdi.events),
            len(I.pairs), tuple(sorted(rpt)) if rpt else ())
     tb = getattr(I, "_tables", None)
-    if tb is None or tb[0] != key or not (0.0 <= T - tb[1] < TABLES_S):
+    if tb is None or tb[0] != key or not (0.0 <= T - tb[1] < 1.0 / I.cfg["tables_hz"]):
         tb = I._tables = (key, T, {
             "calibration": calibration(I, x, P),
             "sources": {n: _health(I, g, T, by) for by in (_by_group(I),) for n, g in I.groups.items()},

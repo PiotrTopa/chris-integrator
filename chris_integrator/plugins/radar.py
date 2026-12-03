@@ -42,7 +42,11 @@ class Radar(Plugin):
             b.on_ego_state(msg)
             ts = msg.get("ts_mono_ns")
             if isinstance(ts, int):
-                if self._ts is not None and 0 <= ts - self._ts < (1.0 / self.rate_hz - 0.01) * 1e9:
+                rate = self.rate_hz
+                sh = ctx.service("shed")
+                if sh is not None and sh.level:
+                    rate = min(rate, sh.get("radar.rate_hz", rate))
+                if self._ts is not None and 0 <= ts - self._ts < (1.0 / rate - 0.01) * 1e9:
                     return
                 self._ts = ts
                 out = b.frame(ts)

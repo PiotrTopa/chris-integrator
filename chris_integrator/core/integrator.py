@@ -24,6 +24,8 @@ DEFAULT_CFG = dict(
     max_coast_s=1.0,             # ... further than this it is unknown
     epoch_back_s=2.0,            # a source's clock going back by more than this starts a new epoch
     camera_silent_s=0.3,         # without road frames for this long the state is also published on vehicle samples
+    tables_hz=5.0,               # `ego_state`'s tables (calibration, sources, checks, diagnostics) are rebuilt this
+                                 # often, and at once when anything about a fault changes
     position_fresh_s=1.6,        # position `fused` while the newest absolute fix arrived at most this long ago (one fix a
                                  # second may miss one beat), else `coast` (dead reckoning)
     position_max_hacc_m=75.0,    # dead reckoning beyond this is unknown
@@ -1145,8 +1147,10 @@ class Integrator:
         x, P = sm
         return float(x[E.V]), float(x[E.W]), math.sqrt(max(float(P[E.V, E.V]), 0.0)), True
 
-    def camera_silent(self):
-        return self.last_frame_t is None or self.now - self.last_frame_t > self.cfg["camera_silent_s"]
+    def camera_silent(self, silent_s=None):
+        """No road frame for `camera_silent_s` (silent_s: another limit, the shedding's)."""
+        return self.last_frame_t is None or self.now - self.last_frame_t > (self.cfg["camera_silent_s"] if silent_s is None
+                                                                             else silent_s)
 
     # ---- output --------------------------------------------------------------------------------------
     def state(self, ts_mono_ns, ts_real_ns=None):

@@ -215,6 +215,9 @@ RADAR_CFG = dict(
     alert_states=("confirmed", "coast"),
     # `view.around`: every object all round the car for a plan display (radar scope), the lead included
     around=True,
+    # `view.around` made anew this often at most (0: for every `view`); in between the list of the last one is
+    # carried as it was (up to one period old; a plan display at 10 Hz reads every second `view` anyway)
+    around_hz=0.0,
     around_range_m=85.0,         # in every direction (the MFD radar view's largest range is 80 m)
     around_max=20,
     around_states=("confirmed", "coast", "memory"),
