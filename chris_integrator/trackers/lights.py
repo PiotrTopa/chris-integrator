@@ -383,6 +383,22 @@ def _horizon_v(proj):
     return pts[0][1] if pts else proj.cy
 
 
+_PROJ = [None, None]         # the projector of the newest message and what it was made from (`_projector`)
+
+
+def _projector(intr, calib, size):
+    """`Projector(intr, calib, size)`; the one of the message before where the picture and the calibration are the
+    same numbers (a projector is not changed after it is made: the camera's rotation is three small matrix
+    products per message otherwise)."""
+    c = calib or {}
+    key = (intr, size, c.get("height_m"), c.get("roll"), c.get("pitch"), c.get("yaw"))
+    if _PROJ[0] is not None and _PROJ[0] == key:
+        return _PROJ[1]
+    proj = Projector(intr, calib, size)
+    _PROJ[0], _PROJ[1] = key, proj
+    return proj
+
+
 def annotate(msg, road=None, calib=None, intrinsics=(690.0, 640.0, 360.0, 1280, 720), keep_track=None,
              min_relevance=MIN_RELEVANCE, lanes=None, lanes_forward=None, lane_assign=True, path=None, hint=None,
              switch_ratio=None):
@@ -399,7 +415,7 @@ def annotate(msg, road=None, calib=None, intrinsics=(690.0, 640.0, 360.0, 1280, 
     heads in this message."""
     f, cx, cy, w, h = intrinsics
     fw, fh = (msg.get("frame") or [w, h])[:2]
-    proj = Projector((f * fw / w, cx * fw / w, cy * fw / w, fw, fh), calib, (fw, fh))   # frame pixels
+    proj = _projector((f * fw / w, cx * fw / w, cy * fw / w, fw, fh), calib, (fw, fh))   # frame pixels
     fpx = proj.f
     best, cands = None, []
     mem = switch_ratio is not None               # the selector's memory is at work (else: per message, as before)
@@ -408,7 +424,7 @@ def annotate(msg, road=None, calib=None, intrinsics=(690.0, 640.0, 360.0, 1280, 
     else:
         path = None
         source = "path" if (road or {}).get("plan", {}).get("x") else "image"
-    vh = _horizon_v(proj) if lane_assign else None
+    vh = vh_known = None                         # the horizon's image row: found with the first light that needs it
     for li in msg.get("lights") or []:
         box = li.get("box")
         long_px, coast, nopost = li.pop("_long_px", None), li.pop("_coast", None), li.pop("_nopost", False)
@@ -441,6 +457,8 @@ def annotate(msg, road=None, calib=None, intrinsics=(690.0, 640.0, 360.0, 1280, 
             slot, wl = lane_weight(lat, d, fr, post=not nopost, slot=slot_in)
             li["slot"] = round(slot, 2)
             # the housing's centre above the camera, in housing lengths (the long side may lie: a horizontal head)
+            if not vh_known:
+                vh, vh_known = _horizon_v(proj), True
             rise = (vh - 0.5 * (box[1] + box[3])) / size
             li["_lane"] = [fr, wl, base * wl if abs(lat) <= LAT_FACING else 0.0, base, lat, d, rise, bool(nopost), slot_in]
         cands.append(li)
@@ -602,7 +620,7 @@ class EgoLightSelector:
         self.msg_ts = None          # stamp of the newest message
         self.amb_run = 0
         self.pose = None            # (local frame id, east, north, heading), odometer, speed of the newest ego_state
-        self.path_mem = None        # (frame id, odometer, ts, world east, world north, z) of the last long plan
+        self.path_mem = None        # (frame id, odometer, ts, the last long plan, the car's pose at it): `_path`
         self.tracks = {}            # track_id -> what the selector remembers of a light
         self.lost = None            # the ego light that left the picture: {track_id, state, ts, odo}
 
@@ -656,8 +674,8 @@ class EgoLightSelector:
             return live
         if live is not None and live.reach >= PATH_MEM_REACH_M:
             if v is not None and v >= PATH_MEM_SPEED:
-                we, wn = live.world(pose[1:])
-                self.path_mem = (pose[0], odo, ts, we, wn, live.z)
+                # (the plan's points in the local frame are worked out when the remembered plan is used: at rest)
+                self.path_mem = (pose[0], odo, ts, live, pose[1:])
             return live
         mem = self.path_mem
         if mem is None:
@@ -665,7 +683,8 @@ class EgoLightSelector:
         if mem[0] != pose[0] or not 0.0 <= odo - mem[1] <= PATH_MEM_M or not 0.0 <= ts - mem[2] <= PATH_MEM_S:
             self.path_mem = None
             return live
-        old = Path.of_world(mem[3], mem[4], mem[5], pose[1:])
+        we, wn = mem[3].world(mem[4])
+        old = Path.of_world(we, wn, mem[3].z, pose[1:])
         if old is None or (live is not None and live.reach >= old.reach):
             return live
         return old
