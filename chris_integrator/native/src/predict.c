@@ -3152,7 +3152,12 @@ static double pair_conflict(const PCtx *c, const PAgent *A, int ma, const PAgent
         if (screen) {
             if (fabs(dw) > W + 2.2 * sw || dl > Lp + 2.2 * sl || dl < -Lm - 2.2 * sl)
                 continue;
-            if ((p_phi((Lp - dl) / sl) - p_phi((-Lm - dl) / sl)) * (p_phi((W - dw) / sw) - p_phi((-W - dw) / sw)) > P_CONF_ANY)
+            /* (the share along is a probability, at most one: where the share across alone does not exceed
+             * P_CONF_ANY the product cannot, and the share along's two erfc are not computed) */
+            double Pw = p_phi((W - dw) / sw) - p_phi((-W - dw) / sw);
+            if (Pw >= 0.0 && Pw <= P_CONF_ANY)
+                continue;
+            if ((p_phi((Lp - dl) / sl) - p_phi((-Lm - dl) / sl)) * Pw > P_CONF_ANY)
                 return 1.0;
             continue;
         }
