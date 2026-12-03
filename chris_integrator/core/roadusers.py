@@ -68,9 +68,10 @@ class Camera:
 
     def ray(self, u, v):
         """Unit-free ray of a pixel in the car frame (x forward, y right, z down)."""
-        d = (1.0, (u - self.cx) / self.f, (v - self.cy) / self.f)       # device frame: forward, right, down
-        Rt = self.Rt
-        return tuple(Rt[i][0] * d[0] + Rt[i][1] * d[1] + Rt[i][2] * d[2] for i in range(3))
+        d1, d2 = (u - self.cx) / self.f, (v - self.cy) / self.f         # device frame: forward (1), right, down
+        r0, r1, r2 = self.Rt
+        return (r0[0] * 1.0 + r0[1] * d1 + r0[2] * d2, r1[0] * 1.0 + r1[1] * d1 + r1[2] * d2,
+                r2[0] * 1.0 + r2[1] * d1 + r2[2] * d2)
 
     def bearing(self, u):
         """Direction of a picture column, rad, left positive (at the horizon row)."""
@@ -79,10 +80,15 @@ class Camera:
 
     def horizon_v(self, u):
         """Row of the horizon at column u (where the ground ray is parallel to the road)."""
-        lo, hi = self.cy - 0.5 * self.f, self.cy + 0.5 * self.f
+        f, cy = self.f, self.cy
+        lo, hi = cy - 0.5 * f, cy + 0.5 * f
+        # z of `ray(u, mid)`, written out (the same sum in the same order: its first two terms do not depend on
+        # the row); a detector box costs 30 of these
+        a, b, c = self.Rt[2]
+        z0 = a * 1.0 + b * ((u - self.cx) / f)
         for _ in range(30):                                            # z of the ray rises with v: bisection
             mid = 0.5 * (lo + hi)
-            if self.ray(u, mid)[2] > 0.0:
+            if z0 + c * ((mid - cy) / f) > 0.0:
                 hi = mid
             else:
                 lo = mid
