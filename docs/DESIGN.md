@@ -1050,6 +1050,108 @@ how many scans a frame takes) or whole boxes' glue moved into the native core.
 daemon's whole per-message path (cost by stage, and a dump of every output for comparing two trees line by
 line), `tools/cost_live.py` measures a running unit.
 
+### 14.8 Dense traffic: what the mixer's thread costs, what is left out under load, and what that costs
+
+Lane COST3, 3 December 2026. The measure: the drive of 2 December (session 20261202-134953, its first 999 s:
+a town in the afternoon, three spells of dense traffic) replayed through the daemon's whole per-message path on
+the reference phone (`cost_bench`'s harness, the recorder and one subscriber on, the collector as the daemon
+runs it), the car's configuration, and the wall time of the mixer's thread summed per second of input: 1.0 is a
+second that takes a second, from which the input queue (14.2) drops frames. Two orders of the input: as
+recorded (the order the daemon of that day handled it; it was seconds behind in the dense spells, the road
+model more than the car's own samples, so the estimator took the camera for silent and published on every
+vehicle sample: up to 21 radar messages a second) and by stamp plus the producer's usual latency (the order
+the input queue hands messages over since 3 December; the figures below unless said). All phone figures were
+taken with the key off, in the power profile `low`: the little cores at 1.2288 GHz. While driving they run up
+to 1.7664 GHz (a factor 0.70 on these numbers if the cost follows the clock, with the perception daemons hot
+beside it): not measured.
+
+| the first 999 s of the drive, the phone, per second of input | median | 9th decile | seconds at or above 0.8 | at or above 1.0 | the worst second | whole drive, s |
+|---|---|---|---|---|---|---|
+| before (cdd1202; three runs) | 0.60 | 0.95 | 169 (167-172) | 85 (82-90) | 1.64 | 640 (638-643) |
+| after, nothing switched on (two runs) | 0.52 | 0.88 | 130 (126, 135) | 53 (53, 54) | 1.56 | 566 (563, 569) |
+| after, with `shed.json` `{"mode": "auto"}` | 0.52 | 0.75 | 65 | 2 | 1.13 | 532 |
+| after, `{"mode": "auto", "up": [0.5, 0.6, 0.7, 0.8]}` | 0.49 | 0.68 | 32 | 0 | 0.99 | 503 |
+| after, level 3 held (`{"mode": "fixed", "level": 3}`) | 0.43 | 0.67 | 43 | 3 | 1.07 | 457 |
+| after, level 4 held | 0.40 | 0.62 | 22 | 0 | 0.94 | 428 |
+
+As recorded (one run each): before 0.60 / 0.98 / 183 / 90 / 2.08 / 645, after 0.52 / 0.91 / 152 / 69 / 1.96 / 578.
+The plug-ins' own time, ms per second of input, before -> after: estimator 183 -> 131,
+radar 146 -> 145, predict 94 -> 93, decide 57 -> 57, view 53 -> 53, road_users 28 -> 9, the rest 47 -> 46. The
+before figures repeat within 1 %; the phone's two speed states (7 % apart on the bench) did not show in these runs.
+
+**What was taken out without changing an output** (the three captures with the car's and the default
+configuration and the whole session re-run: `cost_bench diff` IDENTICAL): a detector box's horizon row
+(`core/roadusers.py`: 30 bisection steps were 30 calls of a generator; `road_users` 28 -> 9 ms a second of
+input on the phone), `Filter.near_many` (the position's age is asked with the whole buffer in reach; with no
+fix applied, most of this drive, it walked every entry back, twice per `ego_state`: now it remembers what the
+walk before its window found and looks at the entries that have left the window since; the estimator 183 ->
+131 ms). Together 11.5 % of the drive; the dense seconds, where the radar, the prediction and the decision
+are the load, gain least (the worst second 1.64 -> 1.56). An exact reordering of the predictor's pair screen
+(the share across first: two erfc where four were computed) was written, measured and taken out again: with
+and without it `predict_frame` cost the same to 1 %.
+
+**What was not moved into the native core, and why.** The profile of the dense part of the drive is flat (a
+sampling profile on the development machine, shares of the mixer's time): the native core's arithmetic is
+about a third (`predict_frame` 11 %, `decide_frame` 7 %, `Hyp.cycle` 5 %, the filter 3 %), and the Python
+around it has no block above the tracker's upkeep (`Tracker.manage` with `_merge`, `_swept`, `_register`,
+`_groups`: 9 %, its native calls included), the estimator's object layer (7 %), the view's road users
+(`RadarDisplay.objects` and `around`: 5 %), `ego_state`'s assembly (5 % before, 3 % after `near_many`), the
+predictor's context (4 %), the radar's detections from boxes (`_box_det`: 3 %), the message assembly of
+`radar.frame` (2 %). Each of these reads and writes the objects' Python attributes (states, votes,
+dicts of last sightings): written in C against the same objects it costs the same attribute look-ups, so a
+port gains only where the data moves into arrays with it (as the hypotheses' rows and the table of objects
+did), which is a change of the data model per block, not a port. The predictor's context is numpy on small
+arrays (BLAS products, pairwise sums): its results would be the C code's "to rounding", not the bits. None of
+these was started; the shares above say what each would be worth at most.
+
+**What is left out under load** (`plugins/common.py` `Shed`, `shed.json`; off by default). `{"mode": "auto"}`
+follows the mixer's own load (its work over the bus clock's time, a 2 s window) through four levels, each
+entered from a load (`up`: 0.70, 0.80, 0.90, 0.97) and left when the load has been 0.15 under its mark for 3 s:
+
+| level | what it sets | gain on the phone (the drive) | price (five recorded drives, 67 said `obstacle_ahead` episodes, 19 of them true or arguable; the simulator's 126 runs, 45 conflicts warned) |
+|---|---|---|---|
+| 1 | the recorder's rate-capped topics half as often; `view.around` made for every second `view` and carried in between | under 1 % (within the phone's run-to-run spread) | none in the decisions (the same messages); the recording holds half the `road` frames of those seconds |
+| 2 | `predict` / `decide`: 5 looks a second while nothing could matter, 10 at most otherwise | 9.5 % of the drive (596 -> 540 s, on the tree before the estimator's last change); seconds at or above 1.0: 63 -> 26 | drives: 1 false episode lost, 2 gained, all 19 true ones kept, two of them moved by 0.2 s (one earlier, one later); simulator: no warning lost, mean lead 1.80 -> 1.71 s, false episodes 40 -> 35 |
+| 3 | `predict` / `decide`: 6 looks a second at most; `view` 10 a second at most | 19 % (566 -> 457 s); at or above 1.0: 53 -> 3; `predict` 93 -> 40, `decide` 57 -> 22, `view` 53 -> 38 ms a second | drives: 8 episodes lost (one arguable caution of 1.4 s, the rest false or unreviewed), 3 gained, the kept ones up to 0.3 s later (true ones: median +0.03 s, at most +0.21 s); simulator at its 20 frames a second: no warning lost, mean lead 1.80 -> 1.78 s; at the car's spacing (a look every 250 ms): none lost, 1.80 -> 1.69 s |
+| 4 | the radar's own messages 10 a second at most | 24 % (566 -> 428 s); none at or above 1.0, 22 at or above 0.8; `radar` 145 -> 121 ms a second | drives: 12 lost (one true caution of 1.0 s, 5 false, 6 unreviewed), 11 gained: the tracker's upkeep runs with its messages and at half their rate it keeps and merges other objects; simulator at the car's spacing: one warning of 45 lost, mean lead 1.83 -> 1.54 s |
+
+Beyond level 4 the input queue drops whole frames, as before. At its own pace into the real daemon (seconds
+798-998 of the drive over sockets, 2334 `road` lines): 179 `road` and 121 `ego` messages dropped before, 142 and
+105 after, 5 and 2 with `auto` (which made 1365 decisions where the others made 2199). On the dense simulated
+scene (`sim1`: a microwave radar's scans at 21 a second) nothing of the exact part applies (it has receiver
+fixes and no detector boxes: 47-52 ms per road frame on the phone before and after, the spread of the phone's
+two speed states); levels 2, 3 and 4 held take 7, 18 and 21 % of it (development machine), and what remains
+there is the estimator's and the radar's reading of the scans. `{"mode": "fixed", "level": N}` holds a level
+(how the prices above were measured: the level on for whole drives, an upper bound of what `auto` costs).
+The single knobs behind the levels can be set by themselves: `pace.json` `idle_hz` (5: drives 0 lost, 1 gained,
+nothing moved; simulator nothing moved; 11 % fewer looks, 1.5 % of the dense part of the drive) and `max_hz`
+(10: drives 1 false lost, 1 gained, true ones within 0.21 s; 25 % fewer looks, 9 %), `radar.json` `rate_hz`
+(10: 17 %, the price of level 4), `view.json` `radar.around_hz` and `integrator.json` `tables_hz` (2: `ego_state`'s
+tables up to 0.5 s old; by the profile about 1 % each, below what the phone resolves), `recorder.json` `level`
+(1: a third less CPU on the recorder's thread, the file 8 % larger), `radar.json` `scans_per_frame` (for a sensor that scans faster than the radar speaks; no
+effect with a camera's boxes at 5 a second; on `sim1` with 1 the radar box costs 13 % less and the whole 1 %
+at most, and what it costs the tracks of a microwave radar was not measured). Not taken up: `pace.json` `thw_s` 1 and `hot_level` 2 (they change
+nothing on these drives: what keeps the full rate there is an object at a level), the predictor's
+`context.min_interval_s` 0.2 (drives: 1 episode lost, 5 gained, for a box that is 4 % of the mixer's time),
+smoothing only for objects that are read
+(`Hyp.after` is 1.4 % of the mixer's time without a microwave radar).
+
+**One thread.** With everything above the worst seconds of this drive stay near 0.9-1.0 of a little core at
+the low profile's clock; what would take them down without a price is a second core. Measured for that: in
+the seconds above 1.0, `predict` and `decide` are 32 % of the mixer's time (0.37 s a second, 27 ms per radar
+message), the view 10 %, the recorder's part on the mixer's thread under 2 % (its compression is a thread of
+its own already). A process boundary around `predict` + `decide` costs the mixer's thread the `radar` message
+as a line (0.44 ms on the phone for its 7.5 kB) and the `decide` line read back (0.16 ms), plus the context
+they read (`road`'s line exists, `lanes` is serialised for the subscriber already; `roadgeom`, `egolane`,
+`ego_state`: about 1 ms more): 2 ms against 27. A thread instead gains nothing as the code stands: the native
+calls hold the interpreter's lock (and allocate through it), and the dispatch waits for a plug-in's output.
+What the split changes: `decide` for a radar message reaches the bus one message later than now (the view
+reads the newest `decide` and already tolerates 0.5 s; the recorder's order of `radar` and `decide` lines
+interleaves differently; a replay stays in process and deterministic, so the car's and the replay's `view`
+flags can differ by a frame); the pace must live in the child with both boxes; the alerts' modes
+(`set_mode`) and health need a way through. `mixer/remote.py` cannot do it as it is: it serialises every input
+message again and hosts one box per process (the futures would cross the boundary twice). Not built.
+
 ## 15. The map box (chris-mapper)
 
 Its own component (top-level `chris-mapper/`, package `chris_mapper`, its own tests, README and licence;
