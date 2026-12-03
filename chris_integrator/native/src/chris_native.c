@@ -13967,8 +13967,15 @@ static PyObject *n_radar_swept_cut(PyObject *self, PyObject *args)
             if (!isfinite(cx) || !isfinite(cy) || !(vxx > 1e-9) || !(vyy > 1e-9) || !isfinite(vxx) || !isfinite(vyy))
                 continue;
             double sx = sqrt(vxx), sy = sqrt(vyy);
+            double al = (-yh - cy) / sy, be = (yh - cy) / sy;
+            /* A story more than six of its own sigmas away from the slot, along or across: less than 1e-8 of its
+             * mass is in it (each of the two factors is at most 1, the far one below 1e-9), so with a threshold
+             * above that the story is left as the product below would leave it, without the four normal integrals
+             * (most stories of most unseen objects: they are far ahead of the car, not beside it). */
+            if (cfg[4] > 1e-6 && ((xlo - cx) / sx > 6.0 || (xhi - cx) / sx < -6.0 || al > 6.0 || be < -6.0))
+                continue;
             double px = r_phi((xhi - cx) / sx) - r_phi((xlo - cx) / sx);
-            double al = (-yh - cy) / sy, be = (yh - cy) / sy, pin = r_phi(be) - r_phi(al);
+            double pin = r_phi(be) - r_phi(al);
             double cut = px * pin;
             if (!(cut >= cfg[4]) || cut > 1.0 - 1e-6)
                 continue;
