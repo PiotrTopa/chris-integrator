@@ -328,3 +328,29 @@ def test_near_many_is_near_asked_once_per_query():
             kinds_seq = tuple(rng.choice([None, ("speed", "standstill"), ("pos",), ("pos", "heading"), ("nothing",)])
                               for _ in range(rng.randrange(1, 4)))
             assert f.near_many(T, w, kinds_seq, reach) == [_near_walk(f, T, w, k, reach) for k in kinds_seq]
+
+
+def test_radar_look_is_the_arrays_indexed():
+    """Lane COST2: `Tracker.look` in one native call (`radar_look`) gives what indexing the table and the state
+    array gave: the objects' primary rows, their rows of the table up to the predictions written down, the starts
+    of their records."""
+    import numpy as np
+    from chris_integrator.native import radar as NR
+    from chris_integrator.radar import tracker as TR
+    rng = np.random.default_rng(3)
+    for n_obj in (1, 3, 7, 8, 20):
+        a = rng.normal(size=(40, TR.State(4, 4).a.shape[1]))
+        tab = rng.normal(size=(25, TR.OTW))
+        tab[:, TR.OT_SLOT] = rng.integers(0, 40, size=25)
+        tab[3, TR.OT_SLOT] = -2.0                        # (numpy reads a negative row from the end)
+        a[5, TR._MO] = float("nan")
+        hs = [int(h) for h in rng.integers(0, 25, size=n_obj)] + [3]
+        slots, tb, rec = NR.radar_look(a, tab, hs)
+        want_tb = [tab[h, :TR.OT_NCHK].tolist() for h in hs]
+        want_slots = [int(r[TR.OT_SLOT]) for r in want_tb]
+        assert slots == want_slots and all(type(k) is int for k in slots)
+        assert repr(tb) == repr(want_tb)
+        assert repr(rec) == repr([a[k, TR._MO:TR._MO + TR.M_RANGE_T + 1].tolist() for k in want_slots])
+        t2 = tab[hs, :TR.OT_NCHK]                        # (the form for eight objects and more)
+        assert slots == t2[:, TR.OT_SLOT].astype(np.intp).tolist() and repr(tb) == repr(t2.tolist())
+    assert NR.radar_look(a, tab, []) == ([], [], [])
