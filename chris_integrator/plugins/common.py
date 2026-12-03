@@ -297,8 +297,7 @@ class Shed:
         1   the recorder writes its rate-capped topics half as often (`recorder.thin`); `view.around` is made
             anew for every second `view` at most and carried in between (`view.around_hz`)
         2   `predict` and `decide` look at 5 radar messages a second while nothing could matter and at 10 at
-            most while something does (`pace.idle_hz`, `pace.max_hz`); the estimator does not publish on vehicle
-            samples while the camera is only late (`estimator.tick_silent_s`: silent from 1 s, not 0.3)
+            most while something does (`pace.idle_hz`, `pace.max_hz`)
         3   `predict` and `decide` look 6 times a second at most (every third road frame of 13 a second);
             `view` is made 10 times a second at most (`view.hz`)
 
@@ -307,11 +306,16 @@ class Shed:
             runs with its messages, and at half their rate it keeps and merges other objects (22 of 67 said
             episodes of five recorded drives came or went, one true warning among the lost)
 
+    A level may also set `estimator.tick_silent_s`: from how long without a road frame the estimator publishes on
+    vehicle samples (0.3 s by its own configuration; each such sample costs a pass of the radar, the prediction
+    and the decision, and a mixer that is behind sees late frames as missing ones). Not in the defaults: with 1.0
+    the outputs paused for 1.16 s where the road model really stopped for a second under load (0.45 s without).
+
     Nothing here touches a threshold, a hold or a suppression of the decision layer: the layers judge fewer
     messages, by the same rules."""
     DEFAULT_CFG = dict(mode="off", level=0, up=(0.70, 0.80, 0.90, 0.97), down=0.15, window_s=2.0, hold_s=3.0,
                        levels={"1": {"recorder.thin": 0.5, "view.around_hz": 10.0},
-                               "2": {"pace.idle_hz": 5.0, "pace.max_hz": 10.0, "estimator.tick_silent_s": 1.0},
+                               "2": {"pace.idle_hz": 5.0, "pace.max_hz": 10.0},
                                "3": {"pace.max_hz": 6.0, "view.hz": 10.0},
                                "4": {"radar.rate_hz": 10.0}})
 

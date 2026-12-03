@@ -58,8 +58,8 @@ class Levels(unittest.TestCase):
         self.assertIsNone(s.get("pace.max_hz"))
         self.assertEqual(s.get("radar.rate_hz", 20.0), 20.0)
         s = Shed({"mode": "fixed", "level": 2})
-        self.assertEqual((s.get("recorder.thin"), s.get("pace.idle_hz"), s.get("pace.max_hz"),
-                          s.get("estimator.tick_silent_s")), (0.5, 5.0, 10.0, 1.0))
+        self.assertEqual((s.get("recorder.thin"), s.get("pace.idle_hz"), s.get("pace.max_hz")), (0.5, 5.0, 10.0))
+        self.assertIsNone(s.get("estimator.tick_silent_s"))     # (a key a level may set; not in the defaults)
         self.assertIsNone(s.get("radar.rate_hz"))
         s = Shed({"mode": "fixed", "level": 3})
         self.assertEqual((s.get("pace.max_hz"), s.get("pace.idle_hz"), s.get("view.hz")), (6.0, 5.0, 10.0))
