@@ -312,30 +312,42 @@ class Filter:
         # an entry's applied rows (`usedq`) repeat from entry to entry (the same sources at their rates): what a
         # set of rows means for each query, (j, its sources, the sources of the rows of its kinds), is found once
         # per distinct set and call; the entry's age counts for a query when one of its rows is of its kinds
+        # (per entry only the nearest time of its set of rows is followed, and whether one of them lay in the
+        # window; the queries take both from each distinct set after the walk: the same minimum, the same union)
         memo = {}
         for e in entries[wl:wh]:
             u = e.usedq
             if not u:
                 continue
             d = abs(e.t - T)
+            if type(u) is tuple:           # (the filter pass leaves tuples; anything else is not memoised)
+                rec = memo.get(u)
+                if rec is None:
+                    memo[u] = [d, d <= window_s]
+                else:
+                    if d < rec[0]:
+                        rec[0] = d
+                    if not rec[1] and d <= window_s:
+                        rec[1] = True
+                continue
             inw = d <= window_s
-            tu = type(u) is tuple          # (the filter pass leaves tuples; anything else is not memoised)
-            hit = memo.get(u) if tu else None
-            if hit is None:
-                hit = []
-                for j, kinds, sj in js:
-                    ss = tuple(src for q, src in u if kinds is None or q in kinds)
-                    if ss:
-                        hit.append((j, sj, ss))
-                hit = tuple(hit)
-                if tu:
-                    memo[u] = hit
-            for j, sj, ss in hit:
-                if inw:
-                    sj.update(ss)
-                a = ages[j]
-                if a is None or d < a:
-                    ages[j] = d
+            for j, kinds, sj in js:
+                ss = tuple(src for q, src in u if kinds is None or q in kinds)
+                if ss:
+                    if inw:
+                        sj.update(ss)
+                    a = ages[j]
+                    if a is None or d < a:
+                        ages[j] = d
+        for u, (d, inw) in memo.items():
+            for j, kinds, sj in js:
+                ss = [src for q, src in u if kinds is None or q in kinds]
+                if ss:
+                    if inw:
+                        sj.update(ss)
+                    a = ages[j]
+                    if a is None or d < a:
+                        ages[j] = d
         # what was measured before the buffer was restarted, walked once for all the queries (a restart carries up
         # to the rows of two seconds, and they stay until the next restart, however old)
         for tt, q, src in getattr(self, "carry", ()):

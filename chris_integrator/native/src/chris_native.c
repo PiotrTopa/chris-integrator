@@ -13855,6 +13855,76 @@ done:
     return res;
 }
 
+
+/* radar_look(S, tab, handles) -> (slots, rows of the table, starts of the records)
+ * Several objects' numbers at once, as lists (radar/tracker.py `Tracker.look`: the upkeep and the message read
+ * every object once per message): for each handle its primary row's number (the table's ROT_SLOT, as an int), its
+ * row of the table up to the predictions written down (ROT_NCHK numbers) and the start of that primary row's record
+ * in the state array (M_T .. M_RANGE_T). The numbers are the arrays' own (what indexing them and `tolist()` gave);
+ * a primary row counted from the end (a negative number) is read as numpy reads it. */
+static PyObject *n_radar_look(PyObject *self, PyObject *args)
+{
+    PyObject *oS, *oT, *oh, *res = NULL, *ls = NULL, *lt = NULL, *lm = NULL;
+    if (!PyArg_ParseTuple(args, "OOO", &oS, &oT, &oh))
+        return NULL;
+    View vS, vT;
+    vS.held = vT.held = 0;
+    Py_ssize_t cap, trows, n = 0, *hs = NULL;
+    if (store_get(oS, &vS, &cap) < 0 || tab_get(oT, &vT, ROTW, &trows, NULL, "table") < 0 ||
+        (hs = idx_get(oh, trows, &n)) == NULL)
+        goto done;
+    const double *A = (const double *)vS.b.buf, *tab = (const double *)vT.b.buf;
+    ls = PyList_New(n);
+    lt = PyList_New(n);
+    lm = PyList_New(n);
+    if (ls == NULL || lt == NULL || lm == NULL)
+        goto done;
+    for (Py_ssize_t i = 0; i < n; i++) {
+        const double *T = tab + hs[i] * ROTW;
+        double sv = T[ROT_SLOT];
+        if (!isfinite(sv) || fabs(sv) > 9e15) {
+            PyErr_SetString(PyExc_ValueError, "radar_look: an object's primary row is not a number");
+            goto done;
+        }
+        Py_ssize_t k = (Py_ssize_t)sv, kk = k < 0 ? k + cap : k;
+        if (kk < 0 || kk >= cap) {
+            PyErr_SetString(PyExc_IndexError, "radar_look: a primary row outside the state array");
+            goto done;
+        }
+        PyObject *o = PyLong_FromSsize_t(k), *row = PyList_New(ROT_NCHK), *rec = PyList_New(M_RANGE_T + 1);
+        if (o == NULL || row == NULL || rec == NULL) {
+            Py_XDECREF(o);
+            Py_XDECREF(row);
+            Py_XDECREF(rec);
+            goto done;
+        }
+        PyList_SetItem(ls, i, o);
+        PyList_SetItem(lt, i, row);
+        PyList_SetItem(lm, i, rec);
+        for (int j = 0; j < ROT_NCHK; j++) {
+            PyObject *f = PyFloat_FromDouble(T[j]);
+            if (f == NULL)
+                goto done;
+            PyList_SetItem(row, j, f);
+        }
+        const double *M = A + kk * RROW + RO_M;
+        for (int j = 0; j <= M_RANGE_T; j++) {
+            PyObject *f = PyFloat_FromDouble(M[j]);
+            if (f == NULL)
+                goto done;
+            PyList_SetItem(rec, j, f);
+        }
+    }
+    res = PyTuple_Pack(3, ls, lt, lm);
+done:
+    Py_XDECREF(ls);
+    Py_XDECREF(lt);
+    Py_XDECREF(lm);
+    PyMem_Free(hs);
+    view_drop(&vS);
+    view_drop(&vT);
+    return res;
+}
 /* radar_swept_cut(S, rows, pose, cfg) -> the largest share cut off (0: nothing was changed)
  * The car's own body is where nothing is, read as a statement about the PLACE of an object whose centre is level
  * with the car (radar_swept reads it as one about its existence): every motion hypothesis of every row given, and
@@ -13897,8 +13967,15 @@ static PyObject *n_radar_swept_cut(PyObject *self, PyObject *args)
             if (!isfinite(cx) || !isfinite(cy) || !(vxx > 1e-9) || !(vyy > 1e-9) || !isfinite(vxx) || !isfinite(vyy))
                 continue;
             double sx = sqrt(vxx), sy = sqrt(vyy);
+            double al = (-yh - cy) / sy, be = (yh - cy) / sy;
+            /* A story more than six of its own sigmas away from the slot, along or across: less than 1e-8 of its
+             * mass is in it (each of the two factors is at most 1, the far one below 1e-9), so with a threshold
+             * above that the story is left as the product below would leave it, without the four normal integrals
+             * (most stories of most unseen objects: they are far ahead of the car, not beside it). */
+            if (cfg[4] > 1e-6 && ((xlo - cx) / sx > 6.0 || (xhi - cx) / sx < -6.0 || al > 6.0 || be < -6.0))
+                continue;
             double px = r_phi((xhi - cx) / sx) - r_phi((xlo - cx) / sx);
-            double al = (-yh - cy) / sy, be = (yh - cy) / sy, pin = r_phi(be) - r_phi(al);
+            double pin = r_phi(be) - r_phi(al);
             double cut = px * pin;
             if (!(cut >= cfg[4]) || cut > 1.0 - 1e-6)
                 continue;
@@ -14713,6 +14790,7 @@ static PyMethodDef methods[] = {
     {"radar_frame", n_radar_frame, METH_VARARGS, "the output's per-object numbers (box.py Radar.frame)"},
     {"radar_life", n_radar_life, METH_VARARGS, "Tracker.manage's numbers: stillness, finiteness, out-of-view place"},
     {"radar_swept", n_radar_swept, METH_VARARGS, "per object the probability that it lies in the car's own body"},
+    {"radar_look", n_radar_look, METH_VARARGS, "Tracker.look: several objects' rows of the table and records as lists"},
     {"radar_swept_cut", n_radar_swept_cut, METH_VARARGS, "objects level with the car: their place beside its body"},
     {"radar_merge", n_radar_merge, METH_VARARGS, "Tracker._merge's geometry: the near pairs and their test"},
     {"radar_register", n_radar_register, METH_VARARGS, "Tracker._register for one sensor: the shared offset, taken out"},

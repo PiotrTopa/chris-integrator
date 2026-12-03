@@ -247,3 +247,110 @@ def test_mixer_fps_is_the_walk_over_the_arrivals():
             checked += 1
     assert m.fps("none") == 0.0
     assert checked == 20000
+
+
+def test_dist_lags_kept_answers_are_the_answers_asked_again():
+    """Lane COST2: a step's distances at the lags (`Integrator.dist_lags`) kept while its token says they are
+    final (`dist_lags_final`) are what `dist_between` gives when asked again, as notes are added at the end and
+    dropped at the front."""
+    from chris_integrator.core.integrator import Integrator
+    rng = random.Random(11)
+    kept_used = 0
+    for _ in range(40):
+        I = Integrator.__new__(Integrator)
+        I._yaw_t, I._yaw_c = [], []
+        t, cum, seg, dist = 50.0, 0.0, 0, 0.0
+
+        def grow(n):
+            nonlocal t, cum, seg, dist
+            for _ in range(n):
+                t += rng.choice([0.01, 0.02, 0.05, 0.7])
+                if rng.random() < 0.02:
+                    seg += 1
+                else:
+                    dist += rng.uniform(-0.1, 0.6)
+                    cum += rng.uniform(-0.01, 0.01)
+                I._yaw_t.append(t)
+                I._yaw_c.append((cum, seg, dist))
+        grow(rng.randrange(1, 600))
+        kept = []
+        for _ in range(30):
+            for _ in range(8):
+                b = rng.uniform(I._yaw_t[0] - 1.0, I._yaw_t[-1] + 1.0)
+                a = b - rng.uniform(0.2, 2.5)
+                step, n = rng.choice([0.5, 0.25]), rng.choice([1, 5, 21])
+                ds, token = I.dist_lags(a, b, step, n)
+                assert ds == [I.dist_between(a - k * step, b - k * step) for k in range(n)]
+                if token is not None:
+                    kept.append((a, b, step, n, ds, token))
+            grow(rng.randrange(0, 80))
+            if rng.random() < 0.4 and len(I._yaw_t) > 3:
+                cut = rng.randrange(1, len(I._yaw_t) - 1)
+                del I._yaw_t[:cut], I._yaw_c[:cut]
+            if rng.random() < 0.1:                       # the notes started anew: nothing kept is final
+                I._yaw_t, I._yaw_c = [I._yaw_t[-1]], [I._yaw_c[-1]]
+                grow(5)
+            for a, b, step, n, ds, token in kept:
+                if I.dist_lags_final(token):
+                    kept_used += 1
+                    assert ds == [I.dist_between(a - k * step, b - k * step) for k in range(n)]
+    assert kept_used > 2000
+
+
+def test_near_many_is_near_asked_once_per_query():
+    """Lane COST2: `Filter.near_many` (one walk, each distinct set of applied rows followed once) against the walk
+    over every row, per query; entries whose `usedq` is a tuple (what the filter pass leaves) and a list."""
+    rng = random.Random(8)
+    qs = ["speed", "yaw_rate", "pos", "heading", "accel", "standstill"]
+    for _ in range(600):
+        f = K.Filter.__new__(K.Filter)
+        f.entries, f.times, f.carry = [], [], []
+        t = 100.0
+        dense = rng.choice([0.05, 0.9])
+        for _ in range(rng.randrange(0, 200)):
+            t += rng.choice([0.0101, 0.02, 0.05, 0.3, 1.0, 0.6, 2.5]) if rng.random() < 0.3 else rng.uniform(0.005, 0.03)
+            e = K.Entry(t)
+            for _ in range(rng.choice([0, 1, 2, 3])):
+                r = K.Row(rng.choice(qs), 0.0, 1.0, None, rng.choice("abc"), "g")
+                r.used = rng.random() < dense
+                e.rows.append(r)
+            e.usedq = tuple((r.q, r.src) for r in e.rows if r.used)
+            if rng.random() < 0.1:
+                e.usedq = list(e.usedq)
+            f.entries.append(e)
+            f.times.append(t)
+        if rng.random() < 0.3:
+            f.carry = [(100.0 + rng.uniform(0.0, 5.0), rng.choice(qs), rng.choice("abc")) for _ in range(rng.randrange(0, 6))]
+        for _ in range(6):
+            T = rng.uniform(99.0, t + 2.0)
+            w = rng.choice([0.0, 0.05, 0.3, 2.0])
+            reach = rng.choice([0.2, 1.0, 1e9])
+            kinds_seq = tuple(rng.choice([None, ("speed", "standstill"), ("pos",), ("pos", "heading"), ("nothing",)])
+                              for _ in range(rng.randrange(1, 4)))
+            assert f.near_many(T, w, kinds_seq, reach) == [_near_walk(f, T, w, k, reach) for k in kinds_seq]
+
+
+def test_radar_look_is_the_arrays_indexed():
+    """Lane COST2: `Tracker.look` in one native call (`radar_look`) gives what indexing the table and the state
+    array gave: the objects' primary rows, their rows of the table up to the predictions written down, the starts
+    of their records."""
+    import numpy as np
+    from chris_integrator.native import radar as NR
+    from chris_integrator.radar import tracker as TR
+    rng = np.random.default_rng(3)
+    for n_obj in (1, 3, 7, 8, 20):
+        a = rng.normal(size=(40, TR.State(4, 4).a.shape[1]))
+        tab = rng.normal(size=(25, TR.OTW))
+        tab[:, TR.OT_SLOT] = rng.integers(0, 40, size=25)
+        tab[3, TR.OT_SLOT] = -2.0                        # (numpy reads a negative row from the end)
+        a[5, TR._MO] = float("nan")
+        hs = [int(h) for h in rng.integers(0, 25, size=n_obj)] + [3]
+        slots, tb, rec = NR.radar_look(a, tab, hs)
+        want_tb = [tab[h, :TR.OT_NCHK].tolist() for h in hs]
+        want_slots = [int(r[TR.OT_SLOT]) for r in want_tb]
+        assert slots == want_slots and all(type(k) is int for k in slots)
+        assert repr(tb) == repr(want_tb)
+        assert repr(rec) == repr([a[k, TR._MO:TR._MO + TR.M_RANGE_T + 1].tolist() for k in want_slots])
+        t2 = tab[hs, :TR.OT_NCHK]                        # (the form for eight objects and more)
+        assert slots == t2[:, TR.OT_SLOT].astype(np.intp).tolist() and repr(tb) == repr(t2.tolist())
+    assert NR.radar_look(a, tab, []) == ([], [], [])

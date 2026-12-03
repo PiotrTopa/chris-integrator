@@ -291,10 +291,24 @@ class GnssSource(Source):
         integ = ctx.integ
         nl = int(round(self.lag_max / self.lag_step)) + 1
         rows = []
+        # (a step's distances at the lags are asked again at every measurement while the step is kept: where the
+        # car's notes of that stretch are complete they are the same answer, and it is kept with the step)
+        old, kept = mem.get("lagd") or {}, {}
+        step = self.lag_step
         for a, b, dr in q:
-            ds = [integ.dist_between(a - k * self.lag_step, b - k * self.lag_step) for k in range(nl)]
-            if all(x is not None for x in ds):           # (the car's motion is known that far back from this step)
-                rows.append((dr, [abs(x) for x in ds]))
+            hit = old.get((a, b))
+            if hit is not None and hit[2] == (step, nl) and integ.dist_lags_final(hit[1]):
+                ds = hit[0]
+                kept[(a, b)] = hit
+            else:
+                ds, token = integ.dist_lags(a, b, step, nl)
+                # (the car's motion is known that far back from this step, or the step is not used)
+                ds = [abs(x) for x in ds] if all(x is not None for x in ds) else None
+                if token is not None:
+                    kept[(a, b)] = (ds, token, (step, nl))
+            if ds is not None:
+                rows.append((dr, ds))
+        mem["lagd"] = kept
         if len(rows) < self.lag_min_n:
             return
         h = self.lag_huber_m

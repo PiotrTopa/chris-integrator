@@ -22,6 +22,11 @@ The bus runs on the messages' clock, so two runs of one tree give identical outp
     stage `outputs`   each output channel (socket, recorder, api / WebSocket), serialisation included
     stage `mixer`     dispatch: the rest of Daemon.on_message
 
+The recorder compresses and writes on a thread of its own: its time is in the process' CPU (`ms_per_road_frame`)
+and in no stage; on one core (`taskset -c N`) it also shows in the wall times of whatever ran beside it.
+`gc` in the result: the collector's passes during the run, their time per road frame and the longest one.
+`--worst N` lists the N slowest road frames: which, the collector's part, each plug-in's own time in it.
+
 `--dump` writes every message of every stream a plug-in produced as `[stream, message]` (in order; cost is
 not measured in that run), the recorder's file as `["recorder", line]` and what the socket and the WebSocket
 subscriber received as digests per topic; `diff` compares two dumps: per stream the count, the identical
@@ -217,6 +222,22 @@ def _run(a, lines, tmp):
     t_parse = t_mix = 0.0
     n_road = n_in = 0
     worst = []
+    gcs = {"n": [0, 0, 0], "ms": [0.0, 0.0, 0.0], "max_ms": 0.0, "t0": 0.0, "frame": 0.0}
+
+    def on_gc(phase, info):                    # the collector's pauses: per generation, and inside the present message
+        if phase == "start":
+            gcs["t0"] = time.perf_counter()
+        else:
+            dt = 1e3 * (time.perf_counter() - gcs["t0"])
+            g = min(info.get("generation", 0), 2)
+            gcs["n"][g] += 1
+            gcs["ms"][g] += dt
+            gcs["frame"] += dt
+            if dt > gcs["max_ms"]:
+                gcs["max_ms"] = dt
+    gc.callbacks.append(on_gc)
+    slots = list(m.slots.values())
+    frames = []                                # --worst: (ms, road frame, messages so far, collector ms, plug-ins' own ms)
     cpu0 = time.process_time()
     os0 = os.times()
     w0 = time.perf_counter()
@@ -234,6 +255,9 @@ def _run(a, lines, tmp):
             n_in += 1
             if msg.get("type") == "road":
                 n_road += 1
+            if a.worst:
+                gcs["frame"] = 0.0
+                own0 = [s.cpu for s in slots]
             if name == "feed":                 # the input store hands the mixer objects, no line
                 d.on_message(msg)
             else:
@@ -242,6 +266,14 @@ def _run(a, lines, tmp):
             t_mix += dt
             if msg.get("type") == "road":
                 worst.append(dt)
+                if a.worst:
+                    frames.append((round(1e3 * dt, 2), n_road, n_in, round(gcs["frame"], 2),
+                                   {s.name: round(1e3 * (s.cpu - c0), 2) for s, c0 in zip(slots, own0)
+                                    if s.cpu - c0 > 5e-4}))
+                    if len(frames) > 4 * a.worst:
+                        frames.sort(key=lambda f: -f[0])
+                        del frames[a.worst:]
+    gc.callbacks.remove(on_gc)
     if prof:
         prof.disable()
         prof.dump_stats(a.profile)
@@ -274,7 +306,13 @@ def _run(a, lines, tmp):
                                   "max": round(1e3 * worst[-1], 2) if worst else None},
                    ekf_reruns=getattr(getattr(d.integ, "ekf", None), "reruns", None),
                    ws={"messages": ws["n"], "bytes": ws["bytes"]},
-                   gc={"mode": a.gc, "threshold": gc.get_threshold(), "collections": [g["collections"] for g in gc.get_stats()]})
+                   gc={"mode": a.gc, "threshold": gc.get_threshold(), "collections": [g["collections"] for g in gc.get_stats()],
+                       "in_run": gcs["n"], "ms_per_road_frame": [round(v / max(1, n_road), 4) for v in gcs["ms"]],
+                       "max_ms": round(gcs["max_ms"], 2)})
+        if a.worst:
+            frames.sort(key=lambda f: -f[0])
+            res["worst_road_frames"] = [{"ms": f[0], "road_frame": f[1], "message": f[2], "gc_ms": f[3], "plugins_ms": f[4]}
+                                        for f in frames[:a.worst]]
     else:
         rec = os.path.join(tmp, "rec")
         for s in sorted(os.listdir(rec)) if os.path.isdir(rec) else ():
@@ -366,8 +404,13 @@ def main():
     p.add_argument("--cfg", action="append", metavar="NAME=JSON",
                    help="a configuration file of the run as JSON text (repeatable), e.g. 'pace={\"mode\": \"adaptive\"}' "
                         "or 'decide={\"threat\": {\"samples\": 128}}'")
-    p.add_argument("--gc", choices=("default", "off", "freeze"), default="default",
-                   help="an experiment: the collector off, or everything built at start frozen (gc.freeze)")
+    p.add_argument("--gc", choices=("default", "off", "freeze"), default="freeze",
+                   help="freeze (the default): what start-up built is frozen, as the daemon does before its loop "
+                        "(daemon.Daemon.run: gc.collect, gc.freeze); default: the interpreter's collector untouched "
+                        "(a collection of an older generation then walks everything start-up built: tens of ms on "
+                        "a phone's little core, which the daemon does not pay); off: no collector")
+    p.add_argument("--worst", type=int, default=0, metavar="N",
+                   help="list the N slowest road frames: which, the collector's part, each plug-in's own time in it")
     p = sub.add_parser("diff")
     p.add_argument("a")
     p.add_argument("b")
