@@ -295,3 +295,36 @@ def test_dist_lags_kept_answers_are_the_answers_asked_again():
                     kept_used += 1
                     assert ds == [I.dist_between(a - k * step, b - k * step) for k in range(n)]
     assert kept_used > 2000
+
+
+def test_near_many_is_near_asked_once_per_query():
+    """Lane COST2: `Filter.near_many` (one walk, each distinct set of applied rows followed once) against the walk
+    over every row, per query; entries whose `usedq` is a tuple (what the filter pass leaves) and a list."""
+    rng = random.Random(8)
+    qs = ["speed", "yaw_rate", "pos", "heading", "accel", "standstill"]
+    for _ in range(600):
+        f = K.Filter.__new__(K.Filter)
+        f.entries, f.times, f.carry = [], [], []
+        t = 100.0
+        dense = rng.choice([0.05, 0.9])
+        for _ in range(rng.randrange(0, 200)):
+            t += rng.choice([0.0101, 0.02, 0.05, 0.3, 1.0, 0.6, 2.5]) if rng.random() < 0.3 else rng.uniform(0.005, 0.03)
+            e = K.Entry(t)
+            for _ in range(rng.choice([0, 1, 2, 3])):
+                r = K.Row(rng.choice(qs), 0.0, 1.0, None, rng.choice("abc"), "g")
+                r.used = rng.random() < dense
+                e.rows.append(r)
+            e.usedq = tuple((r.q, r.src) for r in e.rows if r.used)
+            if rng.random() < 0.1:
+                e.usedq = list(e.usedq)
+            f.entries.append(e)
+            f.times.append(t)
+        if rng.random() < 0.3:
+            f.carry = [(100.0 + rng.uniform(0.0, 5.0), rng.choice(qs), rng.choice("abc")) for _ in range(rng.randrange(0, 6))]
+        for _ in range(6):
+            T = rng.uniform(99.0, t + 2.0)
+            w = rng.choice([0.0, 0.05, 0.3, 2.0])
+            reach = rng.choice([0.2, 1.0, 1e9])
+            kinds_seq = tuple(rng.choice([None, ("speed", "standstill"), ("pos",), ("pos", "heading"), ("nothing",)])
+                              for _ in range(rng.randrange(1, 4)))
+            assert f.near_many(T, w, kinds_seq, reach) == [_near_walk(f, T, w, k, reach) for k in kinds_seq]
