@@ -86,6 +86,7 @@ class Filter:
         self.carry = []
         self.base = None                   # (t, x, P): the state the first entry is predicted from
         self.dirty = None
+        self._tail = {}                    # `near_many`: what its walk before the window found (see there)
 
     def rebase(self, t, x, P):
         """Restart the buffer from a given state (a re-anchor, an epoch): earlier entries are dropped. What they
@@ -102,6 +103,7 @@ class Filter:
                         carry[(r.q, r.src)] = e.t
         self.carry = [(tt, q, src) for (q, src), tt in carry.items()]
         self.entries, self.times = [], []
+        self._tail = {}
         self.base = (t, np.array(x, float), np.array(P, float))
         self.dirty = None
 
@@ -165,6 +167,7 @@ class Filter:
         row's first innovation shown to the monitors (`watch`) and to its own callback."""
         if self.base is None:
             return
+        self._touched(i)
         if i == 0:
             t, x, P = self.base
             anchor = {}
@@ -174,6 +177,15 @@ class Filter:
             anchor = dict(e.anchor)
         par = getattr(self.model, "native_par", None)
         _C.ekf_run(self, i, t, x, P, anchor, None if par is None else par())
+
+    def _touched(self, i):
+        """The entries from i on are about to be passed anew (their `usedq` changes): `near_many`'s memory of the
+        entries before its window is dropped where it reaches that far."""
+        tail = self.__dict__.get("_tail")
+        if tail and i < len(self.entries):
+            ti = self.entries[i].t
+            for key in [key for key, rec in tail.items() if rec[0] >= ti]:
+                del tail[key]
 
     # ---- output --------------------------------------------------------------------------------------
     def latest(self):
@@ -366,7 +378,22 @@ class Filter:
                 # no row of these kinds in the window: the nearest entry with one, before and after it. (A kind that
                 # has not been measured for seconds, a position without a receiver, walks the whole buffer at every
                 # call: the entry's few rows are looked at in a plain loop, which costs a third of a generator.)
-                for k in range(wl - 1, lo - 1, -1):
+                # Before the window, with the whole buffer in reach (the position's query): what the walk found
+                # last time holds for every entry it passed that no filter pass has touched since (`_tail`: per
+                # kinds, the time of the newest entry passed and of the newest one among them with such a row),
+                # so only the entries that have left the window since are looked at.
+                stop, kept = lo, None
+                tail = None
+                if lo == 0 and wl > 0:
+                    tail = self.__dict__.get("_tail")
+                    if tail is None:
+                        tail = self._tail = {}
+                    rec = tail.get(kinds)
+                    if rec is not None and entries[wl - 1].t >= rec[0]:
+                        kept = rec[1]
+                        stop = bisect.bisect_right(times, rec[0])       # the entries after the ones passed then
+                found = None
+                for k in range(wl - 1, stop - 1, -1):
                     u = entries[k].usedq
                     if u:
                         if kinds is not None:
@@ -375,8 +402,14 @@ class Filter:
                                     break
                             else:
                                 continue
-                        age = abs(entries[k].t - T)
+                        found = entries[k].t
                         break
+                if found is None and kept is not None and kept >= times[0]:
+                    found = kept                                        # (still in the buffer: not pruned since)
+                if tail is not None:
+                    tail[kinds] = (entries[wl - 1].t, found)
+                if found is not None:
+                    age = abs(found - T)
                 for k in range(wh, hi):
                     u = entries[k].usedq
                     if u:
