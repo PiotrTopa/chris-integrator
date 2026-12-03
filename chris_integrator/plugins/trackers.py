@@ -315,6 +315,11 @@ class View(Plugin):
                 self.radar.update(msg)
         else:
             cap, ts = ((ctx.get("governor") or {}).get("caps") or {}).get("view_hz", -1), msg.get("ts_mono_ns")
+            sh = ctx.service("shed")
+            if sh is not None and sh.level:        # under load: `view` this often at most (the governor's cap, if lower)
+                lim = sh.get("view.hz", 0.0)
+                if lim > 0.0 and (cap < 0 or cap > lim):
+                    cap = lim
             if not (cap < 0 or self._ts is None or not isinstance(ts, int) or ts < self._ts
                     or (cap > 0 and ts - self._ts >= (1.0 / cap - 0.01) * 1e9)):
                 return

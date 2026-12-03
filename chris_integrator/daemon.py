@@ -235,8 +235,11 @@ class Daemon:
     def ingest_status(self):
         """The `ingest` topic: the input queue's numbers of the last second (io.ingest.Ingest.status)."""
         self._status_seq += 1
-        return dict({"type": "ingest", "seq": self._status_seq, "ts_mono_ns": self.mono_ns(), "ts_real_ns": time.time_ns()},
-                    **self.ingest.status())
+        st = dict({"type": "ingest", "seq": self._status_seq, "ts_mono_ns": self.mono_ns(), "ts_real_ns": time.time_ns()},
+                  **self.ingest.status())
+        if self._shed is not None:             # what the stack leaves out under load, where that is switched on
+            st["shed"] = self._shed.health()
+        return st
 
     async def watch(self, period=WATCH_S):
         """The loop watch: wakes every `period`; how late it wakes is how long something held the event loop (a

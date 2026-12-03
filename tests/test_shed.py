@@ -62,8 +62,11 @@ class Levels(unittest.TestCase):
                           s.get("estimator.tick_silent_s")), (0.5, 5.0, 10.0, 1.0))
         self.assertIsNone(s.get("radar.rate_hz"))
         s = Shed({"mode": "fixed", "level": 3})
-        self.assertEqual((s.get("pace.max_hz"), s.get("radar.rate_hz")), (10.0, 10.0))
-        self.assertEqual(Shed({"mode": "fixed", "level": 9}).level, 3)
+        self.assertEqual((s.get("pace.max_hz"), s.get("pace.idle_hz"), s.get("view.hz")), (6.0, 5.0, 10.0))
+        self.assertIsNone(s.get("radar.rate_hz"))               # (the radar's own rate: the last level only)
+        s = Shed({"mode": "fixed", "level": 4})
+        self.assertEqual((s.get("pace.max_hz"), s.get("view.hz"), s.get("radar.rate_hz")), (6.0, 10.0, 10.0))
+        self.assertEqual(Shed({"mode": "fixed", "level": 9}).level, 4)
         s = Shed({"mode": "fixed", "level": 2, "levels": {"2": {"pace.max_hz": 7.5}}})       # a level's value replaced
         self.assertEqual((s.get("pace.max_hz"), s.get("pace.idle_hz")), (7.5, 5.0))
 
@@ -84,16 +87,18 @@ class Levels(unittest.TestCase):
         self.assertNotIn(3, up)
         self.assertLess(up.index(2) / 40.0, 2.5)
         self.assertEqual(self.feed(s, 14.0, 4.0, 0.95)[-1], 3)
+        self.assertEqual(self.feed(s, 18.0, 4.0, 1.0)[-1], 4)
+        self.feed(s, 22.0, 6.0, 0.80)                       # under the last mark by more than `down`: back to 3
         # between a level's mark and `down` under it: held
-        self.assertEqual(set(self.feed(s, 18.0, 10.0, 0.80)[120:]), {3})
+        self.assertEqual(set(self.feed(s, 28.0, 10.0, 0.80)[120:]), {3})
         # well under: one level at a time, each after hold_s
-        down = self.feed(s, 28.0, 20.0, 0.3)
+        down = self.feed(s, 38.0, 20.0, 0.3)
         self.assertEqual(down[-1], 0)
         self.assertEqual([lv for k, lv in enumerate(down) if k == 0 or lv != down[k - 1]], [3, 2, 1, 0])
         for a in (3, 2):
             self.assertGreaterEqual((down.index(a - 1) - down.index(a)) / 40.0, 2.9)
         h = s.health()
-        self.assertEqual((h["max_level"], h["level"], h["mode"]), (3, 0, "auto"))
+        self.assertEqual((h["max_level"], h["level"], h["mode"]), (4, 0, "auto"))
         self.assertGreater(h["s_at_level"][3], 10.0)
 
     def test_a_clock_that_goes_back_starts_the_load_anew(self):

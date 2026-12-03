@@ -283,7 +283,7 @@ class Shed:
                             mixer is behind, io/ingest.py)
                   "auto"    the level follows the mixer's load (below)
                   "fixed"   `level` is held (a test, a measurement of what a level costs in quality)
-        up        (0.70, 0.80, 0.90)   load from which level 1, 2, 3 is entered
+        up        (0.70, 0.80, 0.90, 0.97)   load from which level 1, 2, 3, 4 is entered
         down      0.15      a level is left when the load has been this far under its threshold for `hold_s`
         window_s  2.0       the load is the mixer's work over this much time
         hold_s    3.0
@@ -299,15 +299,21 @@ class Shed:
         2   `predict` and `decide` look at 5 radar messages a second while nothing could matter and at 10 at
             most while something does (`pace.idle_hz`, `pace.max_hz`); the estimator does not publish on vehicle
             samples while the camera is only late (`estimator.tick_silent_s`: silent from 1 s, not 0.3)
-        3   the radar speaks 10 times a second at most (`radar.rate_hz`: every second road frame), so what reads
-            it (the view's objects, the prediction, the decision) follows
+        3   `predict` and `decide` look 6 times a second at most (every third road frame of 13 a second);
+            `view` is made 10 times a second at most (`view.hz`)
+
+        4   the radar speaks 10 times a second at most (`radar.rate_hz`: every second road frame). The last step
+            before whole frames are dropped, and the only one that changes what the tracker holds: its upkeep
+            runs with its messages, and at half their rate it keeps and merges other objects (22 of 67 said
+            episodes of five recorded drives came or went, one true warning among the lost)
 
     Nothing here touches a threshold, a hold or a suppression of the decision layer: the layers judge fewer
     messages, by the same rules."""
-    DEFAULT_CFG = dict(mode="off", level=0, up=(0.70, 0.80, 0.90), down=0.15, window_s=2.0, hold_s=3.0,
+    DEFAULT_CFG = dict(mode="off", level=0, up=(0.70, 0.80, 0.90, 0.97), down=0.15, window_s=2.0, hold_s=3.0,
                        levels={"1": {"recorder.thin": 0.5, "view.around_hz": 10.0},
                                "2": {"pace.idle_hz": 5.0, "pace.max_hz": 10.0, "estimator.tick_silent_s": 1.0},
-                               "3": {"radar.rate_hz": 10.0}})
+                               "3": {"pace.max_hz": 6.0, "view.hz": 10.0},
+                               "4": {"radar.rate_hz": 10.0}})
 
     def __init__(self, cfg=None):
         cfg = dict(cfg or {})
@@ -358,7 +364,8 @@ class Shed:
         st["t"] = now
         if span < 0.5 * win:                      # not enough seen yet to call it a load
             return
-        self.load = load = self._sum / win if span >= 0.9 * win else self._sum / span
+        # (a window that is not full yet: the work since its first message over the time since)
+        self.load = load = self._sum / win if span >= 0.9 * win else (self._sum - w[0][1]) / span
         lv, up = self.level, self.up
         if lv < len(up) and load >= up[lv]:
             while lv < len(up) and load >= up[lv]:
