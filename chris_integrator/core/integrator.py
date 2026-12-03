@@ -349,6 +349,23 @@ class Integrator:
             out.append((d, a[1]))
         return None if out[0][1] != out[1][1] else out[1][0] - out[0][0]
 
+    def dist_lags(self, t0, t1, step, n):
+        """`[dist_between(t0 - k * step, t1 - k * step) for k in range(n)]`, and a token while that answer is final
+        (None: it may still change). It is final when every one of its times lies between the first and the last
+        note: the notes are only added at the end and dropped at the front, so the same notes answer later.
+        `dist_lags_final(token)`: no note the answer was read from has been dropped since."""
+        db = self.dist_between
+        out = [db(t0 - k * step, t1 - k * step) for k in range(n)]
+        ts = getattr(self, "_yaw_t", None)
+        lo = min(t0, t1) - (n - 1) * step if n > 0 and step >= 0.0 else None
+        if not ts or lo is None or not (lo >= ts[0] and max(t0, t1) < ts[-1]):
+            return out, None
+        return out, (ts, lo)
+
+    def dist_lags_final(self, token):
+        ts = getattr(self, "_yaw_t", None)
+        return token is not None and ts is token[0] and bool(ts) and token[1] >= ts[0]
+
     # ---- time offsets estimated outside the filter (docs/EGO_MOTION.md) ------------------------------------------
     def lag_of(self, key):
         """(the Lag of the offset `key`, the offset its rows are inserted with now) or (None, None)."""

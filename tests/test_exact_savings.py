@@ -247,3 +247,51 @@ def test_mixer_fps_is_the_walk_over_the_arrivals():
             checked += 1
     assert m.fps("none") == 0.0
     assert checked == 20000
+
+
+def test_dist_lags_kept_answers_are_the_answers_asked_again():
+    """Lane COST2: a step's distances at the lags (`Integrator.dist_lags`) kept while its token says they are
+    final (`dist_lags_final`) are what `dist_between` gives when asked again, as notes are added at the end and
+    dropped at the front."""
+    from chris_integrator.core.integrator import Integrator
+    rng = random.Random(11)
+    kept_used = 0
+    for _ in range(40):
+        I = Integrator.__new__(Integrator)
+        I._yaw_t, I._yaw_c = [], []
+        t, cum, seg, dist = 50.0, 0.0, 0, 0.0
+
+        def grow(n):
+            nonlocal t, cum, seg, dist
+            for _ in range(n):
+                t += rng.choice([0.01, 0.02, 0.05, 0.7])
+                if rng.random() < 0.02:
+                    seg += 1
+                else:
+                    dist += rng.uniform(-0.1, 0.6)
+                    cum += rng.uniform(-0.01, 0.01)
+                I._yaw_t.append(t)
+                I._yaw_c.append((cum, seg, dist))
+        grow(rng.randrange(1, 600))
+        kept = []
+        for _ in range(30):
+            for _ in range(8):
+                b = rng.uniform(I._yaw_t[0] - 1.0, I._yaw_t[-1] + 1.0)
+                a = b - rng.uniform(0.2, 2.5)
+                step, n = rng.choice([0.5, 0.25]), rng.choice([1, 5, 21])
+                ds, token = I.dist_lags(a, b, step, n)
+                assert ds == [I.dist_between(a - k * step, b - k * step) for k in range(n)]
+                if token is not None:
+                    kept.append((a, b, step, n, ds, token))
+            grow(rng.randrange(0, 80))
+            if rng.random() < 0.4 and len(I._yaw_t) > 3:
+                cut = rng.randrange(1, len(I._yaw_t) - 1)
+                del I._yaw_t[:cut], I._yaw_c[:cut]
+            if rng.random() < 0.1:                       # the notes started anew: nothing kept is final
+                I._yaw_t, I._yaw_c = [I._yaw_t[-1]], [I._yaw_c[-1]]
+                grow(5)
+            for a, b, step, n, ds, token in kept:
+                if I.dist_lags_final(token):
+                    kept_used += 1
+                    assert ds == [I.dist_between(a - k * step, b - k * step) for k in range(n)]
+    assert kept_used > 2000
