@@ -109,8 +109,8 @@ def run_one(job):
         c["radar"]["tracker"] = json.loads(A["radar"])
     if A.get("predict"):
         c["predict"] = json.loads(A["predict"])
-    for name, v in (json.loads(A["stack"]) if A.get("stack") else {}).items():     # any box or service: its config file
-        c[name] = dict(c.get(name) or {}, **v)
+    for box, v in (json.loads(A["stack"]) if A.get("stack") else {}).items():      # any box or service: its config file
+        c[box] = dict(c.get(box) or {}, **v)
     st = build(cfg=c, mapper=None, clock=MessageClock())
     col = DR.Collector()
     col.show_from = DR.show_from(st)
