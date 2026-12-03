@@ -409,6 +409,29 @@ CFG = dict(
     # scan, forgotten towards "as the model says" within pd_yield_forget_s without one). The miss's share of p_d is
     # that share over pd_yield_ref (the share by day: 0.96-0.99), never under pd_yield_min, never over 1
     pd_yield=False, pd_yield_gain=0.08, pd_yield_ref=0.9, pd_yield_min=0.15, pd_yield_forget_s=30.0,
+    # ---- warnings that came later (docs/RADAR.md, section 18). Each off: the tracker is what it was, bit for bit ----
+    # hold_boxed (with `lead_hold` / `pd_yield`): the two excuse a scan without an object's box because the detector
+    # is weak. In a pass whose first list HAS the lead's box (radar/box.py `_lead_box`: the test of `_yield`) the
+    # detector has shown that it sees the lead's vehicle: an object that the lead has placed within lead_hold_s and
+    # that a story leaves without a box is, in that story, a second vehicle at the lead's place that was not boxed.
+    # That miss costs what a miss costs (chris_native.c h_ratios, XC_LEADBX). Without it "the lead's first box after
+    # seconds is a new object's, and the held object was missed for free" beats "it is the object's" by 1 / (1 - p_d)
+    hold_boxed=False,
+    # seen_primary: an object's record of its sightings (`seen`, `sources`, the state confirmed / coast, the unseen
+    # clock of `manage`) is written when a box comes, for the story that is the best one THEN. Where the best story
+    # later becomes one in which that box was the object's (the next lead return, the next box), the numbers put out
+    # are that story's and the record was the other's: an object boxed 0.2 s ago was put out as unseen for 3 s. With
+    # this the record of the cameras' sightings follows the primary's own (its M_THIT, M_BOXT), either way
+    seen_primary=False,
+    # lead_v_wait (with `lead_v_jump`): a frame of the lead's speed that jumps is a glitch (a frame or two) or the
+    # network's own step (it has seen that the vehicle ahead stands; it names another vehicle), and one frame cannot
+    # tell. With this the tracker is given neither the jumped frame nor one with a widened sigma: it waits for the
+    # frames after it. lead_v_wait frames in a row at the new level (each within lead_v_jump of the one before) are a
+    # step: they are read as one return at the last one's time and place (the speed their mean by what each states,
+    # as sure as the surest of them), and the level is the new one. A frame back at the old level ends a glitch: it
+    # is read as stated. A wait longer than lead_v_wait_s reads the frame as `lead_v_jump` alone does (widened).
+    # 0: as `lead_v_jump` alone: the jumped frame with what it is off by in its sigma
+    lead_v_wait=0, lead_v_wait_s=0.3,
     # ---- the speed of the vehicle ahead (docs/RADAR.md, section 16). Each off: the tracker is what it was, bit for bit ----
     # lamp_rate_floor: the lamp pair's change from pair to pair, read as a scale rate (`in_lamp_size`), is taken with
     # what it is measured to be worth (chris_native.c x_aux_rows). The pair of one box and the pair of the next are
@@ -1073,7 +1096,8 @@ class Tracker:
             xcfg = xcfg + (0.0,) * (_XC_WEAK - len(xcfg)) + (
                 1.0 if c["low_hold"] else 0.0, c["low_hold_s"], float(c["low_hold_hits"]), c["low_hold_lead_s"],
                 1.0 if c["lead_hold"] else 0.0, c["lead_hold_s"], c["lead_hold_k"],
-                float(getattr(sensor, "miss_share", 1.0)) if c["pd_yield"] else 0.0)
+                float(getattr(sensor, "miss_share", 1.0)) if c["pd_yield"] else 0.0,
+                1.0 if c["hold_boxed"] and getattr(sensor, "lead_boxed", False) else 0.0)
         cam = sensor.kind == "camera_boxes"
         ev = cam and (c["see_through"] or c["pd_cut"])
         lasts = ()
@@ -1130,6 +1154,8 @@ class Tracker:
             self._after_update(o, dets[j], sensor, src, t)
             hit.append(o)
         st["assigned"] += len(hit)
+        if c["seen_primary"] and objs:
+            self._seen_primary(objs, float(t))
         kept = hit
         if xcfg is not None and (c["in_low"] or c["low_hold"]):
             # the low-score boxes no object took, per scan, followed over time: the low list's own "something else"
@@ -1204,6 +1230,36 @@ class Tracker:
         r0 = self.new_rate.get(src, 0.0)
         self.new_rate[src] = r0 + c["new_rate_gain"] * (len(births) - r0)
 
+    def _seen_primary(self, objs, t):
+        """The record of an object's sightings follows its primary (`seen_primary`; docs/RADAR.md, section 18). It is
+        written when a detection comes, for the best story then (`_after_update`); a later scan may make another
+        story the best one: the one in which an earlier box, or the lead's return, was the object's, or was not. The
+        primary's own row says when its last box was (M_THIT; a first-list box: M_BOXT) and whether its last range
+        was the lead's (M_SRC, M_RANGE_T). The boxes' record follows either way, for an object with one sensor that
+        looks at objects (which is every object on the car); the lead's follows a return the primary has and the
+        record has not."""
+        a, ls = self.store.a, self._lead_src
+        lead = {float(self.src_code[k]): k for k in ls if k in self.src_code}
+        for o in objs:
+            seen = o.last_seen
+            m = a[o.slot]
+            ks = [k for k in seen if k not in ls]
+            if len(ks) == 1:
+                th = float(m[_MO + M_THIT])
+                if th > -1e17 and abs(seen[ks[0]] - th) > 1e-6:
+                    seen[ks[0]] = th
+                    if abs(float(m[_MO + M_BOXT]) - th) <= 1e-6:
+                        o.low_run = 0                    # (a first-list box)
+            k = lead.get(float(m[_MO + M_SRC]))
+            if k is not None:
+                tr = float(m[_MO + M_RANGE_T])
+                if tr <= t + 1e-6 and tr > seen.get(k, -1e18) + 1e-6:
+                    seen[k] = tr                         # the lead's return, as `_after_update` would have written it
+                    o.sources.add(k)
+                    o.velocity_seen = o.velocity_seen or self.cfg["lead_velocity"]
+                    if self._ranges.get(k):
+                        self._range_seen(o)
+
     def _lead_objs(self, pose, dets):
         """The objects that take part in the scan of the road model's lead (`in_lead`): those whose near face is
         about where the return is (generously: the scan's gate and likelihood decide), as they are at their own
@@ -1217,16 +1273,18 @@ class Tracker:
         lx, ly = r * math.cos(az), r * math.sin(az)
         s = self.store
         slots = s.tab[[o.h for o in objs], OT_SLOT].astype(np.intp)
-        a = s.a[slots]
         ox, oP = OFF["x"][0], OFF["P"][0]
-        dx, dy = a[:, ox + PX] - pose[0], a[:, ox + PY] - pose[1]
         cp, sp = math.cos(pose[2]), math.sin(pose[2])
-        cx, cy = cp * dx + sp * dy, -sp * dx + cp * dy
-        sd = np.sqrt(np.maximum(np.maximum(a[:, oP + PX * N + PX], a[:, oP + PY * N + PY]), 0.0))
-        half = 0.5 * a[:, OFF["e"][0]]                   # (half its length: the near face against the centre, at most)
-        near = c["lead_near_m"] + c["lead_near_rel"] * r + 2.0 * np.minimum(sd, 10.0)
-        ok = (cx - lx > -near) & (cx - lx < near + half + 1.0) & (np.abs(cy - ly) < c["lead_side_m"] + np.minimum(sd, 3.0))
-        return [o for o, k in zip(objs, ok.tolist()) if k and o.state != "memory"]
+
+        def about(a):
+            dx, dy = a[:, ox + PX] - pose[0], a[:, ox + PY] - pose[1]
+            cx, cy = cp * dx + sp * dy, -sp * dx + cp * dy
+            sd = np.sqrt(np.maximum(np.maximum(a[:, oP + PX * N + PX], a[:, oP + PY * N + PY]), 0.0))
+            half = 0.5 * a[:, OFF["e"][0]]               # (half its length: the near face against the centre, at most)
+            near = c["lead_near_m"] + c["lead_near_rel"] * r + 2.0 * np.minimum(sd, 10.0)
+            return (cx - lx > -near) & (cx - lx < near + half + 1.0) & (np.abs(cy - ly) < c["lead_side_m"] + np.minimum(sd, 3.0))
+        ok = about(s.a[slots]).tolist()
+        return [o for o, k in zip(objs, ok) if k and o.state != "memory"]
 
     def _cells(self, sensor, pose, t, objs, returns):
         """The returns of a sensor that gives several per object, as detections: one per cell (radar_cells), the

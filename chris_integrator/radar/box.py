@@ -161,6 +161,8 @@ class Radar:
         self._mnt = {"eff": None, "src": None, "ev": None, "doubt": False, "obs": deque(), "steps": 0}
         self._yld = {}                   # view -> [the share of the lead's scans with a first-list box at its place, t]
         self._lead_rr = deque(maxlen=3)  # its last frames: (time, the lead's speed less the model's own)   (`lead_v_jump`)
+        self._lead_run = []              # ... the frames since a jump that hold together, not yet the level (`lead_v_wait`)
+        self._lead_since = None          # ... since when the tracker has been kept waiting for them
 
     # ---- inputs -------------------------------------------------------------------------------------------
     def on_ego_state(self, msg):
@@ -239,6 +241,8 @@ class Radar:
         sen.emb_kind = ek[0]
         if tc["pd_yield"]:
             sen.miss_share = self._yield(ts / NS, key, cover, objs)
+        if tc["hold_boxed"]:                             # the pass has the lead's box (docs/RADAR.md, section 18)
+            sen.lead_boxed = self._lead_box(ts / NS, cover, objs) is True
         self._push((ts / NS, msg.get("sensor") or "cam", sen, dets))
 
     def _box_det(self, dets, o, c, xin, ek, low):
@@ -419,6 +423,29 @@ class Radar:
             except ValueError:
                 pass
 
+    def _lead_box(self, t, cover, objs):
+        """Whether this pass's first list has the lead's box: the lead (probability lead_prob or more, no older than
+        0.3 s) lies inside the view and a vehicle box holds its direction (a fifth of the box's width to spare; the box
+        0.4 to 2.5 times as wide as a vehicle 1.8 m wide is there). None: no lead to say."""
+        ld = self._lead_at
+        if ld is None or not 0.0 <= t - ld[0] <= 0.3 or self.cam is None:
+            return None
+        x, yr = ld[1], ld[2]
+        b = math.atan2(-yr, x)
+        if not (cover is None or (cover["bearing_min"] < b < cover["bearing_max"])):
+            return None
+        we = 1.8 / max(x, 1.0)
+        bearing = self.cam.bearing
+        for o in objs:
+            bx = o.get("box") if isinstance(o, dict) else None
+            if not (isinstance(bx, list) and len(bx) == 4) or classvote.norm_label(o.get("class")) not in M.VEHICLES:
+                continue
+            bl, br = bearing(bx[0]), bearing(bx[2])              # (left positive: the left edge's is the larger)
+            w = bl - br
+            if w > 0.0 and br - 0.2 * w <= b <= bl + 0.2 * w and 0.4 <= w / we <= 2.5:
+                return True
+        return False
+
     def _yield(self, t, key, cover, objs):
         """The detector's yield in this view, measured against the road model's lead (tracker.CFG `pd_yield`): of the
         scans in which the lead (probability lead_prob or more, no older than 0.3 s) lies inside the view, the share
@@ -427,28 +454,13 @@ class Radar:
         taken with: that share over pd_yield_ref, within pd_yield_min .. 1; 1 while no lead has said anything."""
         c = self.tracker.cfg
         y = self._yld.get(key)
-        ld = self._lead_at
-        if ld is not None and 0.0 <= t - ld[0] <= 0.3 and self.cam is not None:
-            x, yr = ld[1], ld[2]
-            b = math.atan2(-yr, x)
-            if cover is None or (cover["bearing_min"] < b < cover["bearing_max"]):
-                we = 1.8 / max(x, 1.0)
-                hit = 0.0
-                bearing = self.cam.bearing
-                for o in objs:
-                    bx = o.get("box") if isinstance(o, dict) else None
-                    if not (isinstance(bx, list) and len(bx) == 4) or classvote.norm_label(o.get("class")) not in M.VEHICLES:
-                        continue
-                    bl, br = bearing(bx[0]), bearing(bx[2])          # (left positive: the left edge's is the larger)
-                    w = bl - br
-                    if w > 0.0 and br - 0.2 * w <= b <= bl + 0.2 * w and 0.4 <= w / we <= 2.5:
-                        hit = 1.0
-                        break
-                if y is None:
-                    y = [c["pd_yield_ref"], t]
-                    self._yld[key] = y
-                y[0] += c["pd_yield_gain"] * (hit - y[0])
-                y[1] = t
+        hit = self._lead_box(t, cover, objs)
+        if hit is not None:
+            if y is None:
+                y = [c["pd_yield_ref"], t]
+                self._yld[key] = y
+            y[0] += c["pd_yield_gain"] * ((1.0 if hit else 0.0) - y[0])
+            y[1] = t
         if y is None:
             return 1.0
         v = y[0]
@@ -697,7 +709,43 @@ class Radar:
                 if len(hist) == 3:
                     med = sorted(q[1] for q in hist)[1]
                     jump = max(0.0, abs(v - vm0 - med) - c["lead_v_jump"] * (t - hist[1][0]))
-                self._lead_rr.append((t, v - vm0))
+                if c["lead_v_wait"] > 0:
+                    # a glitch or the network's own step: the frames after the jump say which (docs/RADAR.md, section
+                    # 18). `run`: the frames since the jump that hold together, not yet the level
+                    run, rr0 = self._lead_run, v - vm0
+                    if run and not 0.0 < t - run[-1][0] <= c["lead_v_jump_s"]:
+                        del run[:]                       # (the frames stopped: nothing to wait for)
+                    if run and (jump > 0.0 or len(hist) < 3):
+                        if abs(rr0 - run[-1][1]) <= c["lead_v_jump"] * (t - run[-1][0]):
+                            run.append((t, rr0, sv))     # ... and this one holds with them
+                        else:
+                            run[:] = [(t, rr0, sv)]      # off the level and off the run: a run of its own
+                    elif jump > 0.0:
+                        run.append((t, rr0, sv))
+                    else:
+                        del run[:]                       # at the level: what ran beside it was a glitch
+                    if run:
+                        if len(run) >= c["lead_v_wait"]:
+                            # a step: the run is the level from here on, and its frames are one return: their mean by
+                            # what each states, as sure as the surest of them (their errors are not new ones)
+                            w = [1.0 / max(q[2], 1e-3) ** 2 for q in run]
+                            v = vm0 + sum(wi * q[1] for wi, q in zip(w, run)) / sum(w)
+                            sv = min(q[2] for q in run)
+                            self._lead_rr.extend(q[:2] for q in run)
+                            del run[:]
+                            jump = 0.0
+                        else:
+                            if self._lead_since is None:
+                                self._lead_since = t
+                            if t - self._lead_since <= c["lead_v_wait_s"]:
+                                return                   # not known yet: this frame is not for the tracker
+                            self._lead_rr.extend(q[:2] for q in run)     # waited long enough: as `lead_v_jump` alone
+                            del run[:]
+                    else:
+                        self._lead_rr.append((t, rr0))
+                    self._lead_since = None
+                else:
+                    self._lead_rr.append((t, v - vm0))
         last = self._lead
         if last is not None and 0.0 <= t - last < c["lead_every_s"] - 0.01:
             return
@@ -735,7 +783,7 @@ class Radar:
         plan, ts = msg.get("plan"), msg.get("ts_mono_ns")
         if self.tracker.cfg["in_lead"] and isinstance(ts, int):
             self._on_lead(msg, ts)
-        if (self.tracker.cfg["pd_yield"] or self.camera_cfg["mount"]) and isinstance(ts, int):
+        if (self.tracker.cfg["pd_yield"] or self.camera_cfg["mount"] or self.tracker.cfg["hold_boxed"]) and isinstance(ts, int):
             self._lead_seen(msg, ts)
         if isinstance(plan, dict) and isinstance(plan.get("x"), list) and isinstance(plan.get("y"), list) \
                 and len(plan["x"]) >= 2 and len(plan["x"]) == len(plan["y"]) and isinstance(ts, int):

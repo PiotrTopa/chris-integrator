@@ -7474,8 +7474,11 @@ enum { XC_FLAGS, XC_BOXOCC, XC_BOXOCC_M,
         * list costs what a miss costs without the low list. XC_LEADH: a settled object that a range sensor / the
         * road model's lead has placed within XC_LEADH_S: a scan without its box costs XC_LEADH_K of a miss (the
         * vehicle is seen in the same picture by another reader of it). XC_PDY: what a miss costs follows the
-        * detector's yield in this view as measured against the road model's lead (the miss's share of p_d; 0: all) */
-       XC_LHOLD, XC_LHOLD_S, XC_LHOLD_HITS, XC_LHOLD_LEAD_S, XC_LEADH, XC_LEADH_S, XC_LEADH_K, XC_PDY, RXCFG };
+        * detector's yield in this view as measured against the road model's lead (the miss's share of p_d; 0: all).
+        * XC_LEADBX (docs/RADAR.md, section 18): this pass has the lead's box in its first list: the detector has
+        * shown that it sees the lead's vehicle, and an object that the lead has placed within XC_LEADH_S and that a
+        * story leaves without a box is not excused in it (the plain miss: neither XC_LEADH_K nor XC_PDY) */
+       XC_LHOLD, XC_LHOLD_S, XC_LHOLD_HITS, XC_LHOLD_LEAD_S, XC_LEADH, XC_LEADH_S, XC_LEADH_K, XC_PDY, XC_LEADBX, RXCFG };
 /* XC_LSIZE is 1 where the lamp pair's separation is read, and 1 + f where the pair's change from pair to pair, read as
  * a scale rate, is taken with what it is measured to be worth (docs/RADAR.md, section 16): f the floor of the change's
  * sigma (of the logarithm). XC_LRC: that floor (0: the change as stated, as it was) */
@@ -10562,10 +10565,16 @@ static void h_ratios(Scan *s)
              * The detector's yield in this view as followed; nothing more than XC_LEADH_K of it for a settled object
              * that the road model's lead (a range sensor) has just placed */
             const double *c = s->xc->c;
-            if (c[XC_PDY] > 0.0)
-                pm *= pymin(c[XC_PDY], 1.0);
-            if (c[XC_LEADH] != 0.0 && ti[9] != 0.0 && s->t - ti[11] <= c[XC_LEADH_S] && s->t >= ti[11])
-                pm *= pymin(pymax(c[XC_LEADH_K], 0.0), 1.0);
+            int placed = ti[9] != 0.0 && s->t - ti[11] <= c[XC_LEADH_S] && s->t >= ti[11];
+            if (c[XC_LEADBX] != 0.0 && placed) {
+                /* the pass boxed the lead: of the object that the lead has placed, a story without a box says that
+                 * the detector saw the vehicle and the box is another's. Nothing excuses that miss */
+            } else {
+                if (c[XC_PDY] > 0.0)
+                    pm *= pymin(c[XC_PDY], 1.0);
+                if (c[XC_LEADH] != 0.0 && placed)
+                    pm *= pymin(pymax(c[XC_LEADH_K], 0.0), 1.0);
+            }
             s->lmiss[a] = log(pymax(1.0 - r * pm, 1e-12));
         }
         if (weak && s->xc->c[XC_LHOLD] != 0.0) {
