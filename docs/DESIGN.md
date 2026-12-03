@@ -1021,6 +1021,31 @@ What keeps it there, and what an extension has to respect:
   on the bench; lane cost-rest took a further part of the rest (its report has the numbers). Most of what remains
   is Python byte code in the estimator's bookkeeping, the trackers' decisions and the mixer.
 
+**Where the time goes now** (lane COST2, 2026-12-03; the phone's little core, native core 18 with the car's
+configuration of 2 December; `tools/cost_bench.py run`, per road frame, the recorder on, the collector as the
+daemon runs it). A night drive (`bench`): 13.4 ms; the plug-ins 10.6 (estimator 3.5, view 1.4, radar 1.3, lanes 1.0,
+ego light 0.7, predict 0.6, decide 0.5, egolane 0.4, rules 0.4, roadgeom 0.4, the rest 0.4), reading the inputs 0.9,
+the output channels 1.3 (the recorder's part on the caller's thread 0.8, of it the reduced `road` line 0.5; the
+WebSocket consumer 0.4), dispatch 0.8; the recorder's own thread (compression) is a further 1.3 ms of the process'
+CPU and in no stage (without a recorder the same path is 10.5 ms). A dense simulated scene (`sim1`: a microwave
+radar's scans at 21 a second, 12 objects): 47 ms; radar 16.7, estimator 15.5, predict 6.2, decide 4.3, view 3.0. Of
+those 47 ms about 20 are the native core's own arithmetic (`Hyp.after` 4.0, `decide_frame` 3.4, `Hyp.cycle` 3.3,
+`predict_frame` 2.7, `ekf_run` 2.2, `ekf_rts` 1.4, `radar_swept_cut` 1.1, `radar_frame` 1.0), 3 are numpy calls
+(180 a frame) and the rest is Python byte code spread evenly: no function above 2 % of the total. The slowest road
+frames are not pauses but work: a frame that takes three queued scans instead of the average 1.7 (p99 61 ms against a
+median of 41), the estimator's tables (five times a second), the decision layer on a frame with several objects on
+a collision course. The collector: with start-up frozen (the daemon; `cost_bench.py --gc freeze`, the default) a
+pass costs 7-9 ms on the drive and 17-29 ms on the dense scene, a few times a minute (what lives for seconds, the
+filter's rows of the last ten, is walked once: 2 us an object on this core); without the freeze one pass of an
+older generation walks everything start-up built: 65-70 ms, which was the bench's maximum (93 and 107 ms) and is
+not the daemon's (43 and 80 ms). Compiler options that keep the arithmetic (`-mtune=cortex-a55 -fno-math-errno
+-fno-trapping-math`, with `-O3` and with `-O2`) change the native functions' time by less than the 2 % between two
+runs. What the lane took out without changing an output: the receiver's delay fit (1260 look-ups of the
+distance driven in the message of every fifth fix, about 25 ms on this core: now about 200, 7 ms), the ego light's
+projection work on messages without a light (0.7 -> 0.4 ms), `Filter.near_many`'s walk, `Tracker.look` (a native
+call), `radar_swept_cut`'s far stories: 1.4 % of the dense scene (47.3 -> 46.6 ms), 2 % of the drive (0.3 ms). What is left to take needs outputs to change (rates, what is smoothed when,
+how many scans a frame takes) or whole boxes' glue moved into the native core.
+
 `tools/cost_capture.py` records what a running daemon is fed, `tools/cost_bench.py` replays it through the
 daemon's whole per-message path (cost by stage, and a dump of every output for comparing two trees line by
 line), `tools/cost_live.py` measures a running unit.
