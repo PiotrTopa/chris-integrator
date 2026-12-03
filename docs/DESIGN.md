@@ -1067,8 +1067,8 @@ beside it): not measured.
 
 | the first 999 s of the drive, the phone, per second of input | median | 9th decile | seconds at or above 0.8 | at or above 1.0 | the worst second | whole drive, s |
 |---|---|---|---|---|---|---|
-| before (cdd1202; three runs) | 0.60 | 0.95 | 169 (167-172) | 85 (82-90) | 1.64 | 640 (638-643) |
-| after, nothing switched on (two runs) | 0.52 | 0.88 | 130 (126, 135) | 53 (53, 54) | 1.56 | 566 (563, 569) |
+| before (cdd1202; four runs, alternated with the next row) | 0.60 | 0.95 | 169 (167-172) | 84 (82-90) | 1.64 | 640 (638-643) |
+| after, nothing switched on (four runs) | 0.52 | 0.88 | 131 (126-135) | 55 (53-58) | 1.56 | 567 (563-569) |
 | after, with `shed.json` `{"mode": "auto"}` | 0.52 | 0.75 | 65 | 2 | 1.13 | 532 |
 | after, `{"mode": "auto", "up": [0.5, 0.6, 0.7, 0.8]}` | 0.49 | 0.68 | 32 | 0 | 0.99 | 503 |
 | after, level 3 held (`{"mode": "fixed", "level": 3}`) | 0.43 | 0.67 | 43 | 3 | 1.07 | 457 |
@@ -1086,7 +1086,8 @@ input on the phone), `Filter.near_many` (the position's age is asked with the wh
 fix applied, most of this drive, it walked every entry back, twice per `ego_state`: now it remembers what the
 walk before its window found and looks at the entries that have left the window since; the estimator 183 ->
 131 ms). Together 11.5 % of the drive; the dense seconds, where the radar, the prediction and the decision
-are the load, gain least (the worst second 1.64 -> 1.56). An exact reordering of the predictor's pair screen
+are the load, gain least (the worst second 1.64 -> 1.56; in the 82 seconds that were at or above 1.0 the radar
+box is 0.31 s a second before and after, the largest there, and of the levels below only the fourth touches it). An exact reordering of the predictor's pair screen
 (the share across first: two erfc where four were computed) was written, measured and taken out again: with
 and without it `predict_frame` cost the same to 1 %.
 
@@ -1112,12 +1113,13 @@ entered from a load (`up`: 0.70, 0.80, 0.90, 0.97) and left when the load has be
 |---|---|---|---|
 | 1 | the recorder's rate-capped topics half as often; `view.around` made for every second `view` and carried in between | under 1 % (within the phone's run-to-run spread) | none in the decisions (the same messages); the recording holds half the `road` frames of those seconds |
 | 2 | `predict` / `decide`: 5 looks a second while nothing could matter, 10 at most otherwise | 9.5 % of the drive (596 -> 540 s, on the tree before the estimator's last change); seconds at or above 1.0: 63 -> 26 | drives: 1 false episode lost, 2 gained, all 19 true ones kept, two of them moved by 0.2 s (one earlier, one later); simulator: no warning lost, mean lead 1.80 -> 1.71 s, false episodes 40 -> 35 |
-| 3 | `predict` / `decide`: 6 looks a second at most; `view` 10 a second at most | 19 % (566 -> 457 s); at or above 1.0: 53 -> 3; `predict` 93 -> 40, `decide` 57 -> 22, `view` 53 -> 38 ms a second | drives: 8 episodes lost (one arguable caution of 1.4 s, the rest false or unreviewed), 3 gained, the kept ones up to 0.3 s later (true ones: median +0.03 s, at most +0.21 s); simulator at its 20 frames a second: no warning lost, mean lead 1.80 -> 1.78 s; at the car's spacing (a look every 250 ms): none lost, 1.80 -> 1.69 s |
-| 4 | the radar's own messages 10 a second at most | 24 % (566 -> 428 s); none at or above 1.0, 22 at or above 0.8; `radar` 145 -> 121 ms a second | drives: 12 lost (one true caution of 1.0 s, 5 false, 6 unreviewed), 11 gained: the tracker's upkeep runs with its messages and at half their rate it keeps and merges other objects; simulator at the car's spacing: one warning of 45 lost, mean lead 1.83 -> 1.54 s |
+| 3 | `predict` / `decide`: 6 looks a second at most; `view` 10 a second at most | 19 % (567 -> 457 s); at or above 1.0: 53 -> 3; `predict` 93 -> 40, `decide` 57 -> 22, `view` 53 -> 38 ms a second | drives: 8 episodes lost (one arguable caution of 1.4 s, the rest false or unreviewed), 3 gained, the kept ones up to 0.3 s later (true ones: median +0.03 s, at most +0.21 s); simulator at its 20 frames a second: no warning lost, mean lead 1.80 -> 1.78 s; at the car's spacing (a look every 250 ms): none lost, 1.80 -> 1.69 s |
+| 4 | the radar's own messages 10 a second at most | 24 % (567 -> 428 s); none at or above 1.0, 22 at or above 0.8; `radar` 145 -> 121 ms a second | drives: 12 lost (one true caution of 1.0 s, 5 false, 6 unreviewed), 11 gained: the tracker's upkeep runs with its messages and at half their rate it keeps and merges other objects; simulator at the car's spacing: one warning of 45 lost, mean lead 1.83 -> 1.54 s |
 
 Beyond level 4 the input queue drops whole frames, as before. At its own pace into the real daemon (seconds
-798-998 of the drive over sockets, 2334 `road` lines): 179 `road` and 121 `ego` messages dropped before, 142 and
-105 after, 5 and 2 with `auto` (which made 1365 decisions where the others made 2199). On the dense simulated
+798-998 of the drive over sockets, 2334 `road` lines, two runs each): 179 and 187 `road` messages dropped before
+(with 121 and 113 `ego`), 142 and 148 after (105, 109), 5 and 7 with `auto` (2, 12), which made 1400 decisions
+where the others made 2200. On the dense simulated
 scene (`sim1`: a microwave radar's scans at 21 a second) nothing of the exact part applies (it has receiver
 fixes and no detector boxes: 47-52 ms per road frame on the phone before and after, the spread of the phone's
 two speed states); levels 2, 3 and 4 held take 7, 18 and 21 % of it (development machine), and what remains
