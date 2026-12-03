@@ -14,7 +14,9 @@ directory `<dir>/<YYYYmmdd-HHMMSS>/` with
                         the stack had them on the drive, at most `radar_hz`), `decide` (the decision layer: at most
                         `decide_hz`, and EVERY message that carries an alert transition in `events`, whatever the cap),
                         `governor` (the camera instance's load governor: level, what is shed, the headroom; at most
-                        `governor_hz`). `lanes` and `lead` are not written: they are
+                        `governor_hz`), `ingest` (the daemon's input queue once a second: load, what was dropped
+                        unhandled, bad and cut lines: what a review needs to tell a drive on which the stack was
+                        behind). `lanes` and `lead` are not written: they are
                         derived from `road` and `ego`, and chris-roadsense `tools/lanes_replay.py` / chris-roadsense `tools/lead_replay.py`
                         recompute them from this file. `radar_fut` (the objects with their predicted futures, three times
                         the size of `radar`) is not written by default: name it in `topics` (cap `radar_fut_hz`).
@@ -68,7 +70,7 @@ from ..native import core as _C
 log = logging.getLogger("chris_integrator.recorder")
 
 DEFAULT_TOPICS = ("road", "lights", "signs", "env", "speed_limit", "rules", "fused", "map", "ego", "calib", "camera",
-                  "vehicle", "objects", "view", "gnss", "ego_state", "tracks", "radar", "decide", "governor")
+                  "vehicle", "objects", "view", "gnss", "ego_state", "tracks", "radar", "decide", "governor", "ingest")
 DEFAULTS = dict(dir=None, max_mb=4000, road_hz=20.0, ego_hz=25.0, objects_hz=10.0, view_hz=2.0, frame_every_s=1.0,
                 ego_state_hz=2.0, radar_hz=5.0, decide_hz=2.0, governor_hz=1.0, radar_fut_hz=2.0,
                 topics=list(DEFAULT_TOPICS), more_topics=[], stamp_hz={})

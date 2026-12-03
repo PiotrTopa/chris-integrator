@@ -2,13 +2,13 @@
 
     python3 -m unittest api.tests.test_recorder -v     (from the repository root)
 """
-import threading
-import time
 import gzip
 import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
