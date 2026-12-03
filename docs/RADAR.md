@@ -2419,3 +2419,161 @@ unseen settled object and message, over all its rows. Not measured on the phone.
   beyond the named episodes: not proposed.
 * A re-run fails once in the 10:01 session, with or without the knobs, in `Tracker._merge` (`Hyp: an object that
   does not exist`, one radar message lost). Not looked into.
+
+## 18. Warnings that came later (lane WARNLATE, 2026-12-03)
+
+Sections 15 to 17 went on the car together. Measured together (16 recorded sessions, each lane alone, each pair, all)
+one true warning was lost and five came later. Each was traced scan by scan (`/home/piotr/scratch/warnlate/tools`:
+`trace.py` per scan with the object's leaves, the radar's rows and the decision layer's levels; a re-run of this tree
+with the knobs off, and with the car's knobs, gives the combined measurement's dumps hash for hash). Three knobs of
+`radar.tracker`, all **off by default** (with them off every scan and every message is what it was: the golden data,
+the three captures of `/home/piotr/scratch/cost-rest`, `cost_bench.py diff`). Tests: `tests/test_radar_warnlate.py`.
+
+### What was found
+
+* **1 Dec 18:12:21, lost with `lead_hold` (closing on a stopping lead).** The lead's object had been without a box
+  for 2.8 s and was carried on the lead's returns (stated to 3.3-4.5 m and 1.9-2.6 m/s at a probability near 0.9)
+  while the lead braked: 19.5 m and 6.2 m/s where the first box back (18:12:21.37, score 0.56, with a scale rate)
+  put it at 16.2 m and 3.8 m/s. "The box is the object's" against "the box is a new object's and the object was
+  missed": 0.60 to 0.36 without the section 15 knobs, 0.41 to 0.56 with them, a factor of 1 / (1 - p_d) = 2.2:
+  `lead_hold` makes the miss free ("the miss is the detector's"), in a pass in which the detector HAD boxed the
+  lead. The next lead return (0.2 s later) turned the stories; by then the level the decision layer needs
+  (0.88 at 3.15 s to contact, falling as the driver braked) was there for one message where it had been there for
+  five, and the stage was entered below what is said (`held_unsaid`). Nothing in the decision layer treats a held
+  object as unsayable: the object arrived 0.2 s late.
+* **The record of the sightings was another story's.** In the same trace the primary from 18:12:21.58 on was the leaf
+  that had taken the box (its `hits` say so), and the object was put out as `coast`, its camera unseen for 3.1 s:
+  `last_seen`, `sources`, the verdict's "a sensor that measures speed" are written when a detection comes, for the
+  story that is the best one then. At 26 Nov 11:47:46 the same with the lead's return (the object `unknown`, without
+  `lead` in its sources, while its primary had the return). In the base as well (26 Nov 16:00:07: the camera's age
+  2.00 -> 0.88 -> 0.67 s between messages without a box).
+* **27 Nov 20:30:12, 0.62 s later with `lead_v_jump`.** The network's lead speed steps from -4.6, -5.4, -4.8 m/s
+  (relative) to -7.9, -7.5, -6.3, -7.2 and stays: it has seen that the vehicle ahead stands. The first frame of the
+  step is the sharpest (stated 0.79 m/s; the next 1.2 to 1.4), it is 13 m/s^2 off the three before it, and
+  `lead_v_jump` widens exactly that one: the object's speed 5.3 -> 2.9 -> 3.1 -> 2.0 -> 1.6 m/s over 0.8 s where the
+  base has 1.4 at once. One frame cannot tell a glitch (17:56 / 18:11:57 of section 16: two frames) from a step.
+* **26 Nov 15:52:13, 1.2 to 1.6 s later with `lamp_rate_floor`.** Two things. The base's episode starts on another
+  object, a queue of oncoming cars passed 1 m to the left under a bridge (frames; false). On the lead itself (a car
+  braking 8 m ahead; the frames show ordinary queue following, the gap closing from 10 m to 5 m) the base is at
+  "warning" at 15:52:14.1 on a speed of 2.9 m/s that the lamp pair made (the pair's logarithm -2.78, -2.06, -2.41,
+  -2.21 over four boxes whose widths grow by 7, 1 and 11 %: other blobs each time); the detector's own scale rate
+  0.4 s later (0.197 +- 0.013 1/s) says 3.3, both runs then agree and both are at "caution or not" (3.9 to 4.7 s to
+  contact). With the floor the lead is said at 15:52:15.2 on what the boxes measured. Not a loss of information.
+* **26 Nov 16:00:07, 0.52 s later with sections 15 and 16 together.** A low-list box (score 0.17, cut by the view) is
+  taken under `low_hold` with its scale rate, 0.195 +- 0.056 1/s where the lead's closing gives 0.37: the object's
+  speed 1.56 -> 2.53 m/s (stated 0.52) for 0.3 s, until the lead's next return turns the story back (0.53 to 0.47).
+  Measured on five sessions against the lead's range rate (`lowrate.py`): the scale rate of a low box on the lead is
+  as good as a first-list box's (within 10 m: rms 0.66 m/s, n 49, against 0.56, n 382; error over stated sigma:
+  median 1.4 and 1.7, 84th centile 3.5 and 4.1). Both lists state it 1.5 to 4 times too well (section 16's open
+  item); nothing singles the low list out, and nothing was changed. With the knobs below the episode is said at the
+  base's time in the re-run, as a caution (one sample: the stories were 0.53 to 0.47).
+* **1 Dec 10:13:59, 0.31 s later (a lorry standing in the lane, 28 m).** The level's threshold is crossed at 3.7 s
+  to contact; the object's range differs by 0.2-0.3 m (1 %, stated 1.1-1.3 m) between the runs, the level is there
+  one message later (0.10 s) and flickers once (0.2 s of entry time again). No cause in the tracker beyond that.
+* **26 Nov 11:47:46, 0.21 s later with section 15.** The object is a van in the NEXT lane (frames: the car passes it
+  1 m beside, its own lane empty to the stop line): a truck-class object standing 21 m ahead and 4 m to the right
+  takes the road model's lead (8 m, stated 4 m) and is put 12 m ahead, 2 m right, at 4 m/s. With section 15 "it
+  stands" is 0.75 for 0.67 (the low boxes), the story with the return has 0.44 for 0.54 and wins one camera scan
+  (50 ms) later. Not a true warning, and not a defect of section 15.
+
+### What is built
+
+* **`hold_boxed`** (native `h_ratios`, the scan's constant `XC_LEADBX`; `radar/box.py` `_lead_box`). `lead_hold` and
+  `pd_yield` excuse a scan without an object's box because the detector is weak. A pass whose first list has the
+  lead's box (the test `pd_yield` measures the yield with: a vehicle box that holds the lead's direction and is as
+  wide as a vehicle is there) has shown that the detector sees the lead's vehicle: an object that the lead has
+  placed within `lead_hold_s` and that a story leaves without a box is, in that story, a second vehicle at the
+  lead's place that was not boxed. That miss costs the plain miss, in the stories' weights and in the existence
+  alike. Where the pass has no box on the lead the holds are as they were.
+* **`seen_primary`** (`Tracker._seen_primary`, after every scan). The record of the cameras' sightings (`seen`, the
+  state confirmed / coast, the unseen clocks of `manage`, `low_run`) is the primary's own (its M_THIT, M_BOXT),
+  either way; the lead's record (`seen`, `sources`, the verdict's speed sensor, the range's freshness) follows a
+  return that the primary has and the record has not (M_SRC, M_RANGE_T). For an object with one sensor that looks
+  at objects, which is every object on the car.
+* **`lead_v_wait`** (frames; proposed 3; `lead_v_wait_s` 0.3; with `lead_v_jump`; `radar/box.py` `_on_lead`). A frame
+  that jumps is given to the tracker neither as it is nor widened: the frames after it are waited for. Three in a
+  row at the new level (each within `lead_v_jump` of the one before) are the network's own step: they are read as
+  one return at the last one's time and place, the speed their mean by what each states, as sure as the surest of
+  them. A frame back at the old level ends a glitch and is read as stated. After `lead_v_wait_s` without either the
+  frame is read as `lead_v_jump` alone reads it. The price of telling the two apart is the two frames (0.1 to 0.2 s
+  on the car, whose frames with a probability under 0.9 are not read).
+
+### Measured: the recordings
+
+Sixteen sessions, one re-run each (said totals move by 3 to 5 between variants that differ in nothing relevant); base
+= the knobs before sections 15 to 17, car = with them, proposed = car + `hold_boxed` + `lead_v_wait` 3.
+Start of the said episode against the base's (s); "-": not said.
+
+| episode | what the frames show | car | proposed |
+|---|---|---|---|
+| 1 Dec 18:12:21 closing on a stopping lead | true | **-** | +0.00 |
+| 27 Nov 20:30:12 a vehicle standing ahead at night | true | +0.62 | +0.21 (the wait for the step's third frame) |
+| 26 Nov 16:00:07 | close following | +0.52 | -0.06 (at "caution"; one sample) |
+| 26 Nov 15:52:13 | queue following; the base's start is an oncoming queue beside | +1.64 | +1.64 (above) |
+| 1 Dec 10:13:59 a lorry standing in the lane | true | +0.31 | +0.31 (above) |
+| 26 Nov 11:47:46 | a van in the next lane: false | +0.21 | +0.21 |
+| 26 Nov 15:50:09 | close following | +0.00 | +0.21 (not traced) |
+| 1 Dec 10:12:14, 10:15:57, 17:52:29, 21:08:00; 26 Nov 11:53:17, 15:30:51, 15:46:08, 15:42:51, 16:00:50 | | +0.00 | +0.00 |
+| 26 Nov 15:41:18, 15:41:33; 1 Dec 18:00:00, 18:03:49 | | -0.20 to -0.56 | -0.10 to -0.56 |
+| 1 Dec 17:58:57 (a car braking to a stop at a red light: true; not said by the base) | true | said | - |
+| the false ones of sections 16 and 17 (17:56:18, 18:11:57; the ten young ones, 10:14:48, 10:17:52, 10:18:07) | | not said | not said |
+| 1 Dec 10:12:57 (false: another object's boxes in a turn) | | not said | said, on an object 1.2 s old (section 16: "not solved"; not said with `seen_primary` added: one sample each) |
+| said episodes, 16 sessions | | 72 -> 58 | 56 |
+
+The eleven episodes that were new with the car's knobs, on the frames (one frame a second): 2 true (26 Nov 15:59:16
+a car braking to a red light, 1 Dec 17:58:56), 2 arguable (1 Dec 17:58:44 a car slowing in the lane 30-40 m ahead, or
+the one in the next lane: not told apart; 18:10:22 a lead slowing 40 m ahead, called "stopped"), 7 false (26 Nov
+11:50:13, 11:50:56 oncoming or parked vehicles passed in a right turn; 11:54:48 a car park's row; 15:30:35 a car at the
+kerb in a left turn; 15:42:34 a stale standing object in a junction; 1 Dec 10:03:51 a stale object in a left turn;
+10:15:22 a queue in the next lane, alongside).
+
+With `seen_primary` added to the proposed set (one re-run of the sixteen): the same named episodes at the same times
+but 15:52:13 (+1.18) and 10:12:57 (not said); 56 said in both.
+
+What the lanes gained, car -> proposed: the rain ride's "the lead has an object" (1 Dec 20:52; standing within 8 m /
+8-15 m; driving within 8 / 8-15 / 15-25 / 25-40 m) 100 / 82; 98 / 95 / 96 / 95 % -> 100 / 82; 98 / 95 / 97 / 92 %.
+The tracked lead's speed over 54 min of following: steps a minute 1.83 -> 1.88 (base 3.10), away from the reference
+0.20 -> 0.24 (0.60), sign flips 0.33 -> 0.31 (1.04), rms 0.56 -> 0.56 m/s.
+
+**`seen_primary` is not proposed.** It was the cause of no named episode (18:12:21 is back with `hold_boxed` alone),
+and on the rain ride it takes the lead's object away: driving at 8-15 m 95 -> 77 %, within 8 m 98 -> 94 %, standing
+within 8 m 100 -> 94 % (`hold_boxed` and `lead_v_wait` each leave those as they are). The record that is not the
+primary's had been keeping held objects alive; which of `manage`'s clocks ends them with the honest record was not
+traced. Built and tested; it wants that trace first.
+
+### Measured: the simulator
+
+`tools/alert_truth.py`, the configuration and runs of the combined measurement (seeds 1-3). The proposed set gives
+the car's set's numbers to the episode on both streams: the simulator's lead has neither a step that stays nor a
+vehicle held through a braking that the lead does not see.
+
+| stream | false episodes (streets) | conflicts warned | lost / gained / later / earlier |
+|---|---|---|---|
+| `detin_pose_scale+lead`, base -> proposed | 40 -> 40 (+0 +- 4.2) | 42 -> 45 of 72 | 0 / 3 / 8 / 2 (as the car's set) |
+| `detin_pose_scale+rain+lead`, base -> proposed | 14 -> 19 (+5 +- 1.6) | 20 -> 20 of 36 | 0 / 0 / 5 / 5 (as the car's set) |
+| ... base -> `scale_occ` alone | 14 -> 17 (+3 +- 1.4; on other things in the conflict runs 9 -> 7) | 20 -> 20 | 0 / 0 / 3 / 1 |
+| ... base -> `swept_cut` alone | 14 -> 14 | 20 -> 20 | 0 / 0 / 1 / 0 |
+
+**Not reached.** The eight later conflicts of the standard stream and the rain preset's false episodes are as they
+were. What is known of them: the rain preset's +3 of section 17 is `scale_occ` (`curve_parked`, `parked_street`,
+`ped_kerb_stands_13` one each, cause "spread": a velocity that is not known, said by the prediction; `swept_cut`
+adds none), on a stream whose covered boxes carry the thing's true rate (no `scale_cover`): the knob's price without
+what it is for. `bend_exit_stopped_13` 3.25 -> 2.22 s is the same (section 17), the night bends of section 16 are the
+lamp pair where the simulator's pair is the same two lamps. None of these was traced scan by scan here, and a rain
+stream with `scale_cover` was not run.
+
+### Cost, and what is proposed
+
+With the knobs off the three captures are IDENTICAL (`cost_bench.py diff`, this tree against a9dfd4a) and the re-runs
+of 1 Dec 20:52 with the knobs off and with the car's set have the combined measurement's dump hashes. Cost was not
+timed on a quiet machine: under six parallel re-runs the whole path per road frame is the car's set's to within the
+runs' spread. `hold_boxed` is one test per pass (`_lead_box`, shared with `pd_yield`) and one branch per leaf;
+`lead_v_wait` a few comparisons per road frame. Not measured on the phone.
+
+In the phone's `radar.json`, added to the tracker's knobs: **`"hold_boxed": true, "lead_v_wait": 3`**.
+
+Not solved: the price of `lead_v_wait` (0.2 s on 27 Nov 20:30:12); 15:52:13 and 10:13:59 as above; the scale rate's
+stated sigma (16:00:07); `seen_primary` against the holds; the simulator's rows above; 1 Dec 17:58:57 (a car braking
+to a stop at a red light, said with the car's set and not with the proposed one or the base: not traced); the
+exception `Hyp: an object that does not exist` (two re-runs of the proposed set, 26 Nov 15:20 and 1 Dec 10:01: lane
+HYPDROP's).

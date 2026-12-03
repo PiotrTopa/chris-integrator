@@ -92,7 +92,7 @@ class Layout(unittest.TestCase):
             env[k] = val
         self.assertEqual(env["XC_GHYP"], TK._XC_END)
         self.assertEqual(env["XC_LHOLD"], TK._XC_WEAK)               # (the weak detector's constants follow: section 15)
-        self.assertEqual(env["RXCFG"], TK._XC_WEAK + 8)
+        self.assertEqual(env["RXCFG"], TK._XC_WEAK + 9)               # (+ XC_LEADBX: section 18)
 
     def test_the_knobs_are_off(self):
         for k in ("see_through", "pd_cut", "swept"):
