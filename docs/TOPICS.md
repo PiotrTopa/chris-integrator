@@ -1257,6 +1257,11 @@ The daemon publishes the queue's numbers once a second as the status topic `inge
 what is older is dropped. On a healthy system `state` is `ok`, `load` well below 1 (the reference phone: 0.6 at
 the median of a drive), `dropped` empty, `wait_ms` a few tens.
 
+Where the stack sheds load by itself (`<config dir>/shed.json`, `{"mode": "auto"}`; off by default; DESIGN.md
+14.8) the topic also carries `shed`: `{"mode", "level"` (0-4: what is left out now), `"load"` (the mixer's own
+measure over 2 s), `"changes", "max_level", "s_at_level"` (seconds spent at each level), `"sets"` (the values
+the present level sets)`}`.
+
 ### The stack's pace: which radar messages `predict` and `decide` look at (`pace.json`)
 
 `chris_integrator/plugins/common.py` `Pace`, a service of the mixer that both plug-ins ask, so they leave out the
@@ -1269,6 +1274,7 @@ same messages (a decision is never made on a message whose futures were left out
 | `hold_s` | 0.5 | adaptive: the full rate is kept this long after the last sign that something could matter |
 | `hot_level`, `hot_p`, `thw_s` | 1, 0.01, 2.0 | adaptive, the decision layer's signs: an object at this level or above (entry or exit level), a collision probability from `hot_p`, a headway under `thw_s`; also any alert at a stage or with a level held on its way to one |
 | `ttc_s`, `p_threat` | 8.0, 0.02 | adaptive, the radar message's own cues (seen before anything is computed): an object with flag `in_path` or `threat`, a time to reach of at most `ttc_s`, a `p_threat` from this; an object the last looked-at message did not have and a new ground frame are looked at once |
+| `max_hz` | 0 (no cap) | looks a second at most, also while something matters: a message that comes sooner than `1 / max_hz` - 0.01 s after the last look is left out; what it would have shown is seen by the next look. 10 is every second road frame of a car whose radar speaks 13 times a second. Its price: DESIGN.md 14.8 |
 
 A left-out message: `predict` only carries the car's pose on (no `radar_fut`), `decide` puts nothing out; the
 alerts' holds run in the messages' time, so they do not stretch. What adaptive guarantees: a message is left out

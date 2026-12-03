@@ -296,6 +296,7 @@ class View(Plugin):
         self.builder = ViewBuilder(cfg or None)
         self._ts = None                    # frame time of the last `view` built (the governor's view_hz cap)
         self._lead = None                  # the lead object of the last `view` (its detection is not drawn twice)
+        self._around = None                # (frame time, `view.around`) as last made (`around_hz`)
 
     def on_input(self, stream, msg, ctx):
         b = self.builder
@@ -314,6 +315,11 @@ class View(Plugin):
                 self.radar.update(msg)
         else:
             cap, ts = ((ctx.get("governor") or {}).get("caps") or {}).get("view_hz", -1), msg.get("ts_mono_ns")
+            sh = ctx.service("shed")
+            if sh is not None and sh.level:        # under load: `view` this often at most (the governor's cap, if lower)
+                lim = sh.get("view.hz", 0.0)
+                if lim > 0.0 and (cap < 0 or cap > lim):
+                    cap = lim
             if not (cap < 0 or self._ts is None or not isinstance(ts, int) or ts < self._ts
                     or (cap > 0 and ts - self._ts >= (1.0 / cap - 0.01) * 1e9)):
                 return
@@ -330,7 +336,16 @@ class View(Plugin):
                     out["alert"] = alert
                     if self.radar.cfg["around"]:
                         # all round the car, for a plan display (radar scope); `objects` above is unchanged
-                        out["around"] = self.radar.around(out["ts_mono_ns"], self._lead)
+                        hz, ats, sh = self.radar.cfg["around_hz"], out["ts_mono_ns"], ctx.service("shed")
+                        if sh is not None and sh.level:
+                            lim = sh.get("view.around_hz", 0.0)
+                            hz = lim if not hz else min(hz, lim) if lim else hz
+                        ar = self._around
+                        if hz > 0.0 and ar is not None and 0 <= ats - ar[0] < (1.0 / hz - 0.01) * 1e9:
+                            out["around"] = ar[1]            # carried: the list of the last one
+                        else:
+                            out["around"] = self.radar.around(ats, self._lead)
+                            self._around = (ats, out["around"])
                 elif self.users.objs:
                     out["objects"] = out["objects"] + self.users.objects(out["ts_mono_ns"])
                 ctx.emit("view", out)
@@ -342,6 +357,7 @@ class View(Plugin):
             self.radar.reset()
         self._ts = None
         self._lead = None
+        self._around = None
 
 
 class RideWatch(Plugin):

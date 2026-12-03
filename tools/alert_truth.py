@@ -4,6 +4,7 @@ why the false ones were said, and how long before a scripted conflict the alert 
 
     tools/alert_truth.py run OUT.json [--false A,B] [--true A,B] [--seeds 1-6] [--tseeds 1-3] [--nights 0,1]
                              [--det detin | JSON] [--radar JSON] [--radarbox JSON] [--predict JSON] [--decide JSON]
+                             [--stack JSON]
                              [--fut auto,cv] [--pool N] [--trace]
     tools/alert_truth.py sum A.json [B.json ...] [--fut auto] [-v]
     tools/alert_truth.py cmp BASE.json NEW.json [--fut auto]
@@ -13,7 +14,7 @@ who does not step out) x --seeds x --nights and of --true (default: the scripted
 TRUE_BEND_SCENARIOS, PED_SCENARIOS) x --tseeds x --nights
 through the whole stack, alerts in shadow. --det detin: the detector's realistic stream (roaduser_sim.DETIN).
 --radar: the tracker's knobs ({"ctx_prior": true}); --radarbox: the radar box's ({"std_rho": true}); --predict,
---decide: the plug-ins' configuration. --fut cv: the degraded futures. --trace: per frame of a conflict run, the
+--decide: the plug-ins' configuration; --stack {"pace": {...}, "shed": {...}}: any other box's or service's. --fut cv: the degraded futures. --trace: per frame of a conflict run, the
 obstacle's truth beside the track nearest it and what prediction and decision made of it (item by item, for
 diagnosis). One row per said episode with the frame's arrays (tools/alert_truth_lib.py has the classes and causes).
 
@@ -108,6 +109,8 @@ def run_one(job):
         c["radar"]["tracker"] = json.loads(A["radar"])
     if A.get("predict"):
         c["predict"] = json.loads(A["predict"])
+    for box, v in (json.loads(A["stack"]) if A.get("stack") else {}).items():      # any box or service: its config file
+        c[box] = dict(c.get(box) or {}, **v)
     st = build(cfg=c, mapper=None, clock=MessageClock())
     col = DR.Collector()
     col.show_from = DR.show_from(st)
@@ -364,7 +367,7 @@ def cmd_run(A):
     false = [x for x in (A.false.split(",") if A.false is not None else false_scenarios()) if x]
     true = [x for x in (A.true.split(",") if A.true is not None else true_scenarios()) if x]
     nights = [bool(int(x)) for x in A.nights.split(",")]
-    opt = {k: getattr(A, k) for k in ("det", "radar", "radarbox", "predict", "decide", "trace")}
+    opt = {k: getattr(A, k) for k in ("det", "radar", "radarbox", "predict", "decide", "trace", "stack")}
     jobs = [(n, s, ni, f, opt) for n in false for s in seeds(A.seeds) for ni in nights for f in A.fut.split(",")]
     jobs += [(n, s, ni, f, opt) for n in true for s in seeds(A.tseeds) for ni in nights for f in A.fut.split(",")]
     if A.pool > 1:
@@ -469,6 +472,8 @@ def main(argv=None):
     r.add_argument("--det", default=None)
     r.add_argument("--radar", default=None)
     r.add_argument("--radarbox", default=None)
+    r.add_argument("--stack", default=None, help='{"NAME": {...}}: further configuration files of the stack '
+                   '(pace.json, shed.json, view.json, integrator.json as "estimator", ...), over the ones above')
     r.add_argument("--predict", default=None)
     r.add_argument("--decide", default=None)
     r.add_argument("--fut", default="auto")

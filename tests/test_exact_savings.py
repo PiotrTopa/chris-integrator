@@ -354,3 +354,67 @@ def test_radar_look_is_the_arrays_indexed():
         t2 = tab[hs, :TR.OT_NCHK]                        # (the form for eight objects and more)
         assert slots == t2[:, TR.OT_SLOT].astype(np.intp).tolist() and repr(tb) == repr(t2.tolist())
     assert NR.radar_look(a, tab, []) == ([], [], [])
+
+
+def test_near_many_remembers_the_walk_before_its_window_through_passes_and_pruning():
+    """Lane COST3: with the whole buffer in reach `near_many` keeps what its walk before the window found and
+    looks only at the entries that have left the window since. A buffer that lives as the filter's does (entries
+    appended, a pass that rewrites the rows applied from some entry on, entries inserted in the past, the oldest
+    pruned), asked after every change: the walk over every row, every time."""
+    rng = random.Random(11)
+    qs = ["speed", "yaw_rate", "pos", "heading", "accel"]
+    asked = used = 0
+    for _ in range(120):
+        f = K.Filter.__new__(K.Filter)
+        f.entries, f.times, f.carry = [], [], []
+        t = 100.0
+        p_pos = rng.choice([0.0, 0.02, 0.3])                # a receiver that is absent, rare, usual
+
+        def rows(e):
+            e.rows = []
+            for _ in range(rng.choice([0, 1, 2, 3])):
+                r = K.Row(rng.choice(qs[:2] + qs[4:]) if rng.random() >= p_pos else rng.choice(qs[2:4]), 0.0, 1.0, None,
+                          rng.choice("abc"), "g")
+                r.used = rng.random() < 0.8
+                e.rows.append(r)
+            e.usedq = tuple((r.q, r.src) for r in e.rows if r.used)
+
+        for step in range(300):
+            what = rng.random()
+            if what < 0.70 or not f.entries:                # a new sample at the end, passed
+                t += rng.uniform(0.005, 0.05)
+                e = K.Entry(t)
+                f.entries.append(e)
+                f.times.append(t)
+                f._touched(len(f.entries) - 1)
+                rows(e)
+            elif what < 0.80:                               # a late row: the pass runs again from an older entry
+                i = rng.randrange(len(f.entries))
+                f._touched(i)
+                for e in f.entries[i:]:
+                    rows(e)
+            elif what < 0.88:                               # a late sample between two entries
+                i = rng.randrange(1, len(f.entries)) if len(f.entries) > 1 else 0
+                tn = 0.5 * (f.times[i - 1] + f.times[i]) if i else f.times[0] - 0.01
+                e = K.Entry(tn)
+                f.entries.insert(i, e)
+                f.times.insert(i, tn)
+                f._touched(i)
+                for e in f.entries[i:]:
+                    rows(e)
+            elif what < 0.95:                               # the oldest leave the buffer
+                n = rng.randrange(0, max(1, len(f.entries) // 3))
+                del f.entries[:n], f.times[:n]
+            else:                                           # a restart of the buffer
+                f.entries, f.times, f._tail = [], [], {}
+                continue
+            if not f.entries:
+                continue
+            T = f.times[-1] if rng.random() < 0.8 else rng.uniform(f.times[0] - 1.0, f.times[-1] + 1.0)
+            w = rng.choice([0.3, 1.6, 0.05])
+            kinds_seq = (("pos",), ("pos", "heading")) if rng.random() < 0.7 else (None, ("speed",), ("heading",))
+            had = dict(f.__dict__.get("_tail") or {})
+            assert f.near_many(T, w, kinds_seq, 1e9) == [_near_walk(f, T, w, k, 1e9) for k in kinds_seq]
+            asked += 1
+            used += bool(had)
+    assert asked > 20000 and used > 10000

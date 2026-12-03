@@ -25,9 +25,10 @@ import importlib
 import json
 import logging
 import os
+from time import perf_counter as _perf
 
 from .mixer import Mixer, Plugin, StreamSpec
-from .plugins.common import Pace, Rates
+from .plugins.common import Pace, Rates, Shed
 from .learners import Learnt
 from .plugins.decide import Decide
 from .plugins.estimator import Estimator
@@ -115,6 +116,7 @@ class Stack:
         # True: only the default boxes run, and an input channel may parse `road` without the members none of
         # them reads (fastjson.trim_road). False as soon as the wiring adds or replaces a box.
         self.trim_road = False
+        self.shed = None                   # the load-following shedding (plugins/common.py Shed, mode "auto"): told the work
 
     def add_channel(self, name, table, instance=None, info=None):
         """An input channel from a table of (type, stream, kind, time, public, doc). A further instance of a
@@ -130,7 +132,15 @@ class Stack:
         r = self.route.get((instance, msg.get("type")))
         if r is None:
             return False
-        r[0].deliver(r[1], msg, line)
+        sh = self.shed
+        if sh is None:
+            r[0].deliver(r[1], msg, line)
+            return True
+        t0 = _perf()                              # the load the shedding follows (plugins/common.py Shed, auto)
+        try:
+            r[0].deliver(r[1], msg, line)
+        finally:
+            sh.work(_perf() - t0, self.mixer.bus.clock.now())
         return True
 
     def plugin(self, name):
@@ -170,7 +180,13 @@ def build(cfg=None, config_dir=None, datadir=None, clock=None, mapper="auto", ex
     m.services["rates"] = Rates(m, conf("rates").get("floors"))
     m.services["store"] = store = Store(datadir)
     m.services["reset"] = m.reset
-    m.services["pace"] = Pace(conf("pace") or None)   # which radar messages `predict` and `decide` look at
+    shed = Shed(conf("shed") or None)                 # what is left out under load, in order (off by default)
+    if shed.cfg["mode"] != "off":
+        m.services["shed"] = shed
+        if shed.auto:
+            st.shed = shed
+    m.services["pace"] = Pace(conf("pace") or None,   # which radar messages `predict` and `decide` look at
+                              shed if shed.cfg["mode"] != "off" else None)
 
     est_cfg = conf("estimator", "integrator")
     lead = conf("lead")

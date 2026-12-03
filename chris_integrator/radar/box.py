@@ -95,6 +95,11 @@ CFG = dict(
     # of the car's own, and both really driving
     with_heading_deg=20.0, with_speed=(0.5, 1.5), with_min_mps=3.0,
     queue_max=200,
+    # scans worked off per output and source at most (0: all that are due). A sensor that scans faster than the
+    # radar speaks (a microwave radar at 20 a second under a radar message every second road frame) queues two
+    # or three scans per message, and the slowest messages are those: with a cap the newest of them are taken
+    # and the older ones dropped, counted in `counts.dropped`. Off: docs/DESIGN.md 14.8 has the price.
+    scans_per_frame=0,
     tentative=False,                         # list tentative objects too
     # microwave radars that give several returns per object (a message may say so itself: "extended": true):
     # True (all), or the sensor ids; how near in place and in range rate two returns of one cell are
@@ -826,6 +831,24 @@ class Radar:
         if not self.queue:
             return
         self.queue.sort(key=lambda s: s[0])
+        cap = self.cfg["scans_per_frame"]
+        if cap > 0:                                      # per source the newest `cap` of the scans that are due
+            k = len(self.queue)
+            while k and self.queue[k - 1][0] > T + 1e-6:
+                k -= 1
+            left, keep = {}, []
+            for i in range(k - 1, -1, -1):
+                src = self.queue[i][1]
+                n = left.get(src, 0)
+                if n < cap:
+                    left[src] = n + 1
+                    keep.append(i)
+            self.dropped += k - len(keep)
+            for i in reversed(keep):
+                t, src, sensor, dets = self.queue[i]
+                self.tracker.process(src, t, sensor, dets)
+            del self.queue[:k]
+            return
         k = 0
         while k < len(self.queue) and self.queue[k][0] <= T + 1e-6:
             t, src, sensor, dets = self.queue[k]

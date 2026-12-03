@@ -172,12 +172,21 @@ class Pace:
     entered at most that much later. (The prediction's filters see fewer frames while nothing matters;
     their evidence is weighed in time. What it costs in warnings' times and false warnings: docs/TOPICS.md.)"""
     DEFAULT_CFG = dict(mode="adaptive", idle_hz=10.0, hold_s=0.5, hot_level=1, hot_p=0.01, thw_s=2.0, ttc_s=8.0,
-                       p_threat=0.02)
+                       p_threat=0.02,
+                       # looks a second at most, whatever could matter (0: no cap, every message then). A message
+                       # that comes sooner than 1 / max_hz - 0.01 s after the last look is left out also while
+                       # something matters; what it would have shown (a new object, a cue) is seen by the next
+                       # look, at most 1 / max_hz after the one before. On a car whose radar speaks at the road
+                       # model's 13-15 a second plus the vehicle samples in between (the estimator's ticks while
+                       # the camera is late: 21 a second in dense traffic on 2 December 2026) `max_hz: 10` is
+                       # every second road frame. Off in the defaults: its price is in docs/DESIGN.md 14.8.
+                       max_hz=0.0)
 
-    def __init__(self, cfg=None):
+    def __init__(self, cfg=None, shed=None):
         self.cfg = dict(self.DEFAULT_CFG, **(cfg or {}))
         if self.cfg["mode"] not in ("full", "fixed", "adaptive"):
             self.cfg["mode"] = "full"
+        self.shed = shed                 # the load's word (Shed): `pace.idle_hz`, `pace.max_hz` while it sheds
         self.reset()
 
     def reset(self):
@@ -188,7 +197,7 @@ class Pace:
         self._hot_until = None           # ns
         self._ids = frozenset()
         self._ground = None
-        self.stats = {"messages": 0, "looked": 0, "interval": 0, "hot": 0, "cue": 0, "new": 0}
+        self.stats = {"messages": 0, "looked": 0, "interval": 0, "hot": 0, "cue": 0, "new": 0, "capped": 0}
 
     def due(self, msg):
         """Is this radar message looked at? The same answer for everyone who asks about one message."""
@@ -201,13 +210,24 @@ class Pace:
         mode = c["mode"]
         why = None
         prev, self._prev = self._prev, ts
+        idle_hz, max_hz = c["idle_hz"], c["max_hz"]
+        sh = self.shed
+        if sh is not None and sh.level:
+            idle_hz, max_hz = sh.get("pace.idle_hz", idle_hz), sh.get("pace.max_hz", max_hz)
+            if mode == "full" and (max_hz or idle_hz != c["idle_hz"]):
+                mode = "adaptive"        # (a stack told to look at everything still sheds when it must)
+        if max_hz > 0.0 and self._last is not None and isinstance(ts, int) \
+                and 0 <= ts - self._last < (1.0 / max_hz - 0.01) * 1e9:
+            st["capped"] += 1
+            self._due = False
+            return False
         if mode == "full" or self._last is None or not isinstance(ts, int) or not isinstance(prev, int):
             why = "interval"
         else:
             # left out only when the next message (expected one radar period on) still comes within the low rate's
             # period of the last look: two looks are never further apart than that period (or one radar period)
             gap = ts - self._last
-            if not (0 <= gap and prev <= ts and gap + (ts - prev) <= (1.0 / c["idle_hz"] + 0.01) * 1e9):
+            if not (0 <= gap and prev <= ts and gap + (ts - prev) <= (1.0 / idle_hz + 0.01) * 1e9):
                 why = "interval"
             elif mode == "adaptive":
                 if self._hot_until is not None and ts <= self._hot_until:
@@ -253,3 +273,124 @@ class Pace:
     def health(self):
         st = self.stats
         return dict(st, mode=self.cfg["mode"], share=round(st["looked"] / st["messages"], 3) if st["messages"] else None)
+
+
+class Shed:
+    """What the stack leaves out when the mixer's thread has no time left, least important first: a service of
+    the mixer (`ctx.service("shed")`) the boxes ask for a value (`get(key, default)`). Configuration `shed.json`:
+
+        mode      "off"     nothing is shed here (the default: the input queue drops whole messages when the
+                            mixer is behind, io/ingest.py)
+                  "auto"    the level follows the mixer's load (below)
+                  "fixed"   `level` is held (a test, a measurement of what a level costs in quality)
+        up        (0.70, 0.80, 0.90, 0.97)   load from which level 1, 2, 3, 4 is entered
+        down      0.15      a level is left when the load has been this far under its threshold for `hold_s`
+        window_s  2.0       the load is the mixer's work over this much time
+        hold_s    3.0
+        levels    what each level sets (a later level keeps what an earlier one set unless it says otherwise)
+
+    Load: the share of the bus clock's time the mixer spent on messages (`Stack.deliver`: every plug-in and every
+    output channel, the recorder's and the subscribers' serialisation included), over `window_s`. 1.0 is a mixer
+    that cannot keep up: from there the input queue drops road and vehicle frames whole. The levels are entered
+    before that, in this order (docs/DESIGN.md 14.8 has what each gives and what it costs):
+
+        1   the recorder writes its rate-capped topics half as often (`recorder.thin`); `view.around` is made
+            anew for every second `view` at most and carried in between (`view.around_hz`)
+        2   `predict` and `decide` look at 5 radar messages a second while nothing could matter and at 10 at
+            most while something does (`pace.idle_hz`, `pace.max_hz`)
+        3   `predict` and `decide` look 6 times a second at most (every third road frame of 13 a second);
+            `view` is made 10 times a second at most (`view.hz`)
+
+        4   the radar speaks 10 times a second at most (`radar.rate_hz`: every second road frame). The last step
+            before whole frames are dropped, and the only one that changes what the tracker holds: its upkeep
+            runs with its messages, and at half their rate it keeps and merges other objects (22 of 67 said
+            episodes of five recorded drives came or went, one true warning among the lost)
+
+    A level may also set `estimator.tick_silent_s`: from how long without a road frame the estimator publishes on
+    vehicle samples (0.3 s by its own configuration; each such sample costs a pass of the radar, the prediction
+    and the decision, and a mixer that is behind sees late frames as missing ones). Not in the defaults: with 1.0
+    the outputs paused for 1.16 s where the road model really stopped for a second under load (0.45 s without).
+
+    Nothing here touches a threshold, a hold or a suppression of the decision layer: the layers judge fewer
+    messages, by the same rules."""
+    DEFAULT_CFG = dict(mode="off", level=0, up=(0.70, 0.80, 0.90, 0.97), down=0.15, window_s=2.0, hold_s=3.0,
+                       levels={"1": {"recorder.thin": 0.5, "view.around_hz": 10.0},
+                               "2": {"pace.idle_hz": 5.0, "pace.max_hz": 10.0},
+                               "3": {"pace.max_hz": 6.0, "view.hz": 10.0},
+                               "4": {"radar.rate_hz": 10.0}})
+
+    def __init__(self, cfg=None):
+        cfg = dict(cfg or {})
+        levels = {k: dict(v) for k, v in self.DEFAULT_CFG["levels"].items()}
+        for k, v in (cfg.pop("levels", None) or {}).items():
+            levels[str(k)] = dict(levels.get(str(k)) or {}, **(v or {}))
+        self.cfg = c = dict(self.DEFAULT_CFG, **cfg)
+        c["levels"] = levels
+        if c["mode"] not in ("off", "auto", "fixed"):
+            c["mode"] = "off"
+        self.up = tuple(float(u) for u in c["up"])
+        self.auto = c["mode"] == "auto"
+        self._set = [{}]                 # per level: every value it sets, the earlier levels' included
+        for k in range(1, len(self.up) + 1):
+            self._set.append(dict(self._set[-1], **(levels.get(str(k)) or {})))
+        self.reset()
+
+    def reset(self):
+        c = self.cfg
+        self.level = max(0, min(int(c["level"]), len(self.up))) if c["mode"] == "fixed" else 0
+        self._vals = self._set[self.level]
+        self._work = collections.deque()          # (bus time, seconds of work) per input message
+        self._sum = 0.0
+        self.load = 0.0
+        self._under = None                        # bus time since which the load has been under the leaving mark
+        self.stats = {"changes": 0, "max_level": self.level, "s_at": [0.0] * (len(self.up) + 1), "t": None}
+
+    def get(self, key, default=None):
+        """The value the present level sets for `key`, else `default` (the box's own configuration)."""
+        return self._vals.get(key, default)
+
+    def work(self, dt, now):
+        """One input message took the mixer `dt` seconds, at bus time `now` (auto only: Stack.deliver)."""
+        w, win = self._work, self.cfg["window_s"]
+        if w and now < w[-1][0]:                  # the clock went back (a new session in a replay): start anew
+            w.clear()
+            self._sum = 0.0
+            self._under = None
+        w.append((now, dt))
+        self._sum += dt
+        t = now - win
+        while w[0][0] < t:
+            self._sum -= w.popleft()[1]
+        span = now - w[0][0]
+        st = self.stats
+        if st["t"] is not None and 0.0 <= now - st["t"] < 1.0:
+            st["s_at"][self.level] += now - st["t"]
+        st["t"] = now
+        if span < 0.5 * win:                      # not enough seen yet to call it a load
+            return
+        # (a window that is not full yet: the work since its first message over the time since)
+        self.load = load = self._sum / win if span >= 0.9 * win else (self._sum - w[0][1]) / span
+        lv, up = self.level, self.up
+        if lv < len(up) and load >= up[lv]:
+            while lv < len(up) and load >= up[lv]:
+                lv += 1
+            self._under = None
+        elif lv and load < up[lv - 1] - self.cfg["down"]:
+            if self._under is None:
+                self._under = now
+            elif now - self._under >= self.cfg["hold_s"]:
+                lv -= 1
+                self._under = None
+        else:
+            self._under = None
+        if lv != self.level:
+            self.level = lv
+            self._vals = self._set[lv]
+            st["changes"] += 1
+            if lv > st["max_level"]:
+                st["max_level"] = lv
+
+    def health(self):
+        st = self.stats
+        return {"mode": self.cfg["mode"], "level": self.level, "load": round(self.load, 3), "changes": st["changes"],
+                "max_level": st["max_level"], "s_at_level": [round(v, 1) for v in st["s_at"]], "sets": dict(self._vals)}

@@ -73,7 +73,8 @@ DEFAULT_TOPICS = ("road", "lights", "signs", "env", "speed_limit", "rules", "fus
                   "vehicle", "objects", "view", "gnss", "ego_state", "tracks", "radar", "decide", "governor", "ingest")
 DEFAULTS = dict(dir=None, max_mb=4000, road_hz=20.0, ego_hz=25.0, objects_hz=10.0, view_hz=2.0, frame_every_s=1.0,
                 ego_state_hz=2.0, radar_hz=5.0, decide_hz=2.0, governor_hz=1.0, radar_fut_hz=2.0,
-                topics=list(DEFAULT_TOPICS), more_topics=[], stamp_hz={})
+                topics=list(DEFAULT_TOPICS), more_topics=[], stamp_hz={},
+                level=3)        # gzip level of messages.jsonl.gz (1: about a third less CPU on the writer's thread, a larger file)
 CLOCK_STEP_S = 120.0            # the wall clock moved this much against the monotonic one: re-date the session
 
 
@@ -132,6 +133,7 @@ class Recorder:
         self.fh = None
         self.failed = False
         self.frames_enabled = True      # the load governor switches the pictures off under heat (governor.py)
+        self.thin = 1.0                 # the rate caps' factor while the mixer sheds load (plugins/common.py Shed)
         self.written = {"messages": 0, "frames": 0, "bytes_in": 0, "lost": 0}      # lost: the writer's queue was full
         self._last = {}             # topic -> clock of the last written message (rate caps)
         self._flush_t = 0.0
@@ -146,7 +148,9 @@ class Recorder:
         name = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.wall()))
         self.dir = os.path.join(base, name)
         os.makedirs(os.path.join(self.dir, "frames"), exist_ok=True)
-        self.fh = gzip.open(os.path.join(self.dir, "messages.jsonl.gz"), "at", compresslevel=3)
+        level = self.cfg["level"]
+        self.fh = gzip.open(os.path.join(self.dir, "messages.jsonl.gz"), "at",
+                            compresslevel=level if isinstance(level, int) and 1 <= level <= 9 else 3)
         self._opened = (self.clock(), self.wall())
         self._q = queue.Queue(maxsize=4096)        # (a writer that falls this far behind loses lines, counted: `_put`)
         self._thread = threading.Thread(target=self._writer, args=(self.fh, self._q), name="recorder", daemon=True)
@@ -277,6 +281,8 @@ class Recorder:
     def _due(self, mtype, now):
         """The rate cap of a topic: False when its last written message is too recent."""
         cap = self._caps.get(mtype)
+        if cap and self.thin != 1.0:
+            cap *= self.thin
         if cap and now - self._last.get(mtype, -1e9) < 1.0 / cap - 0.005:
             return False
         self._last[mtype] = now

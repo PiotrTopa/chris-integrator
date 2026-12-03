@@ -84,6 +84,7 @@ class Daemon:
         self.rundir, self.sources, self.datadir, self.http, self.roadsense_http = rundir, sources, datadir, http, roadsense_http
         self.stack = build(cfg={"estimator": cfg or {}}, config_dir=config_dir, datadir=datadir, mapper=mapper)
         self.mixer = self.stack.mixer
+        self._shed = self.mixer.services.get("shed")     # the load-following shedding, where it is switched on
         self.integ = self.mixer.plugin("estimator").integ
         vcfg = dict(load_config(os.path.join(config_dir, "vehicle_input.json")) if config_dir else {}, **(feed_cfg or {}))
         self.vin = VehicleInput(vcfg, calibration=self._calibration)
@@ -144,6 +145,9 @@ class Daemon:
 
     def _record(self, env):
         rec = self.recorder
+        sh = self._shed
+        if sh is not None:                     # under load the recorder writes its capped topics less often
+            rec.thin = sh.get("recorder.thin", 1.0) if sh.level else 1.0
         if env.stream == "governor":
             rec.frames_enabled = (env.msg.get("caps") or {}).get("record_frames", -1) != 0
         rec.on_envelope(env)
@@ -231,8 +235,11 @@ class Daemon:
     def ingest_status(self):
         """The `ingest` topic: the input queue's numbers of the last second (io.ingest.Ingest.status)."""
         self._status_seq += 1
-        return dict({"type": "ingest", "seq": self._status_seq, "ts_mono_ns": self.mono_ns(), "ts_real_ns": time.time_ns()},
-                    **self.ingest.status())
+        st = dict({"type": "ingest", "seq": self._status_seq, "ts_mono_ns": self.mono_ns(), "ts_real_ns": time.time_ns()},
+                  **self.ingest.status())
+        if self._shed is not None:             # what the stack leaves out under load, where that is switched on
+            st["shed"] = self._shed.health()
+        return st
 
     async def watch(self, period=WATCH_S):
         """The loop watch: wakes every `period`; how late it wakes is how long something held the event loop (a
