@@ -956,5 +956,71 @@ class PrimaryAfterDrop(unittest.TestCase):
         self.assertEqual(seen["stale"], 0)
 
 
+class DropEndsAClusterMate(unittest.TestCase):
+    """One scan of a standing object A brings two boxes 0.6 m apart: the best story has A take one and start X from
+    the other, a weaker one has A take the other and start Y, so Y is in no best story. Five scans on, the N-scan
+    pruning ends Y at the settle of its cluster; the road model's lead, whose scan takes only the objects about its
+    return (here C, far away), bumps the hypotheses' level without settling A's cluster. When X and Y then leave in
+    one pass, dropping X settles the cluster at the new level and ends Y (Hyp.drop returns it). Y must not be
+    dropped again: on recorded drives Hyp.drop raised there ("an object that does not exist") and the frame was
+    lost, with the rest of the pass undone (the objects after Y in the list kept alive in the hypotheses)."""
+
+    def world(self, cfg, dt, each):
+        from chris_integrator.radar.sensors import Position, RoadLead
+        from chris_integrator.radar.tracker import Tracker
+        ego = EgoMotion()
+        tr = Tracker(ego, cfg)
+        sen, lead = Position(), RoadLead()
+        R = np.array([0.01, 0.16])
+        t = [10.0]
+
+        def scan(pts, manage):
+            t[0] += dt
+            ego.add(t[0], 0.0, 0.0, stands=True)
+            tr.process("pos", t[0], sen, [{"z": np.array(p, float), "R": R, "attrs": {"class": "car", "class_conf": 0.8}}
+                                          for p in pts])
+            if manage:
+                tr.manage(t[0])
+        for _ in range(6):
+            scan([(15.0, 5.0), (50.0, -5.0)], True)                        # A, and C far away
+        self.assertEqual([o.state for o in tr.objects], ["confirmed", "confirmed"])
+        scan([(15.0, 5.6), (15.0, 5.0), (50.0, -5.0)], each)               # the doubtful scan: X and Y start
+        x, y = tr.objects[2:]
+        clusters = lambda: [set(c[0]) for c in tr.hyp.clusters()]
+        self.assertIn({tr.objects[0].h, x.h, y.h}, clusters())
+        best = next(c[1][0][1][c[0].index(y.h)] for c in tr.hyp.clusters() if y.h in c[0])
+        self.assertEqual(best, -1)                                         # Y: in a weaker story only
+        for _ in range(4):
+            scan([(15.0, 5.0), (50.0, -5.0)], each)
+        self.assertIn(y, tr.objects)                                       # not pruned yet
+        t[0] += 0.05
+        ego.add(t[0], 0.0, 0.0, stands=True)
+        r = math.hypot(50.0 - 2.25, 5.0)
+        tr.process("lead", t[0], lead, [{"z": np.array([r, math.atan2(-5.0, 47.75), 0.0]), "R": np.array([1.0, 1e-4, 1.0]),
+                                         "attrs": {}}])
+        self.assertIn(y.h, set().union(*clusters()))                       # the lead's scan left A's cluster as it was
+        return tr, t[0], x, y, clusters
+
+    def check(self, tr, clusters):
+        self.assertEqual(len(tr.objects), 2)                               # A and C stay, X and Y are gone
+        live = set().union(*clusters())
+        self.assertEqual({o.h for o in tr.objects}, live)                  # the hypotheses hold what the list holds
+        self.assertEqual(set(tr.by_h), live)
+
+    def test_both_leave_by_the_upkeep(self):
+        """X and Y, never seen again, are dropped by the upkeep in one pass (Tracker.manage)."""
+        tr, T, x, y, clusters = self.world({}, 0.1, False)
+        tr.manage(T)
+        self.check(tr, clusters)
+
+    def test_both_are_merged_into_A(self):
+        """X and Y, kept by a low delete_exist, have been where A is for merge_s at that pass: both are merged into A
+        (Tracker._merge)."""
+        tr, T, x, y, clusters = self.world({"delete_exist": 0.0}, 0.14, True)
+        self.assertEqual(set(tr.objects[0].merge_t), {x.id, y.id})
+        tr.manage(T)
+        self.check(tr, clusters)
+
+
 if __name__ == "__main__":
     unittest.main()
