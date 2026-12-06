@@ -143,3 +143,38 @@ def test_a_step_over_the_ground_is_still_a_step():
         p0, p1 = SP.ped_run(scene, {"ped_onset": 1.0}, T=T), SP.ped_run(scene, {"ped_onset": 1.0, "ped_ground": 1.0}, T=T)
         assert abs(SP.weight(p0, 5, cross) - SP.weight(p1, 5, cross)) < 0.02, T
         assert np.allclose(p0.traj, p1.traj, atol=0.02, equal_nan=True)
+
+
+# ---- the simulator's turns and car park -----------------------------------------------------------------------------
+def test_the_simulators_turns_and_car_park():
+    from chris_integrator.sim import roaduser_sim as rs
+    from test_driver_futures import _dist, _rect
+    assert set(rs.TURN_SCENARIOS) == {"turn_far_queue", "aisle", "aisle_pull_out", "aisle_ped"}
+    assert not set(rs.TURN_SCENARIOS) & (set(rs.ALERT_SCENARIOS) | set(rs.SCENARIOS) | set(rs.DRIVER_SCENARIOS))
+    ego = _rect(-0.125, 0.0, 0.0, 4.45, 1.76)                # 2.1 m to the front, 2.35 m to the rear
+
+    def nearest(w, t0, t1, ids=None):
+        return min(_dist(ego, _rect(u["x"], u["y"], u.get("yaw", 0.0), u["L"], u["W"]))
+                   for T in np.arange(t0, t1, 0.1) for u in w.actors_at(w.t0 + T)
+                   if abs(u["x"]) < 12.0 and abs(u["y"]) < 8.0 and (ids is None or u["id"] in ids))
+    for seed in (1, 2, 3):
+        # the controls: half a metre and more from every body, and close enough to matter
+        for name, hi in (("turn_far_queue", 2.0), ("aisle", 1.4)):
+            w = rs.scenario(name, seed)
+            assert w.spec.get("collision_t") is None
+            d = nearest(w, 0.0, w.T)
+            assert 0.5 <= d <= hi, (name, seed, d)
+        # the conflicts: the run ends 0.3 s before the contact, the obstacle then a metre or so ahead of the car's
+        # front and moving, having stood until 1.8-2.6 s before; everything else is passed clear
+        for name, oid, role in (("aisle_pull_out", 700, "pulling_out"), ("aisle_ped", 610, "crossing_ped")):
+            w = rs.scenario(name, seed)
+            ct = w.spec["collision_t"]
+            assert abs(w.T - (ct - 0.3)) < 1e-6 and 3.8 < float(w.v[-1]) < 4.2
+            u = next(u for u in w.actors_at(w.t0 + w.T - 0.01) if u["id"] == oid)
+            assert u["role"] == role and u["speed"] > 0.5
+            d = _dist(ego, _rect(u["x"], u["y"], u.get("yaw", 0.0), u["L"], u["W"]))
+            assert d < 1.6, (name, seed, d)
+            still = next(u for u in w.actors_at(w.t0 + ct - 3.0) if u["id"] == oid)
+            assert still["speed"] < 0.05
+            others = [q["id"] for q in w.actors_at(w.t0 + 1.0) if q["id"] != oid]
+            assert nearest(w, 0.0, w.T, set(others)) >= 0.45
