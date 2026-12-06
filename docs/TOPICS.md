@@ -728,6 +728,14 @@ constants, each a switch):
   `ped_onset_v_min` 0.6 m/s, and anything away from the road. After 4 s away the place it has reached is where
   it stands. With the place following the pedestrian every 0.05 s the crossing futures hold 0.5 0.6 s after
   the step and 0.9 after 0.8 s, where they held 0.07 while the tracker said "it stands".
+* `ped_ground` (0; lane TURNS, docs/DESIGN.md 17.4; `predict.json` `{"native": {"ped_ground": 1}}`): the step of
+  `ped_onset` is a movement over the ground. The offset it is read from is the one from the road's centre line,
+  and that line is the car's own way: where the car turns, or the road model's plan swings, the line moves under
+  a pedestrian who stands, and the offset "came towards the road" (a pedestrian waiting at a junction's corner
+  while the car bore into it: `start_cross` 1.0). With this the place of the frame before is carried by the car's
+  own motion over the frame (its speed and yaw rate) and read against the centre line of now; what the line itself
+  has moved there is taken out of the place it stood at. On a road whose line does not move under anyone the
+  futures are what they were.
 * `ped_cov` (0): a pedestrian's crossing futures (`start_cross`, `crossing`) start with the place's own
   covariance turned into the walking direction, not a round one of the same size.
 

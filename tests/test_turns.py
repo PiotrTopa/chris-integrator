@@ -1,5 +1,6 @@
 """Lane TURNS (docs/DESIGN.md 17.4): what the driver is doing counts in the time margin of warning and imminent
-(`brake_held`)."""
+(`brake_held`), and a pedestrian's first step is a movement over the ground, not of the road's line under it
+(`ped_ground`)."""
 import math
 import os
 import sys
@@ -7,13 +8,21 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import numpy as np  # noqa: E402
+
+import predict_cases as K  # noqa: E402
+import test_curves as C  # noqa: E402
+import test_spread as SP  # noqa: E402
+from chris_integrator import native  # noqa: E402
 from chris_integrator.decide import threat as TH  # noqa: E402
+from chris_integrator.predict import Predictor  # noqa: E402
 
 T_GRID = [round(0.25 * k, 2) for k in range(1, 25)]
 
 
 def test_the_knobs_are_off():
     assert TH.DEFAULT_CFG["brake_held"] is False
+    assert native.predict.predict_cfg()["ped_ground"] == 0.0
 
 
 # ---- the car's own braking in the time margin ------------------------------------------------------------------------
@@ -90,3 +99,47 @@ def test_the_margin_of_the_braking_carried_on_is_never_shorter():
         assert b["level"] <= a["level"] and min(b["level"], 2) == min(a["level"], 2), (v0, a0, x)
         if b.get("tm_held_s") is not None and a["tm_s"] is not None:
             assert b["tm_held_s"] >= a["tm_s"]
+
+
+# ---- a pedestrian who stands while the road's line moves ----------------------------------------------------------
+def _bearing_right(native_cfg, T=3.0, dt=0.05, step=None):
+    """The car at 6.5 m/s bears right by 0.07 rad/s from t = 1 s (into a junction); its centre line is its own way
+    (straight on in its own frame). A pedestrian stands at the corner, 4 m right of the car's line and 40 m ahead at
+    the start (ground-fixed: its place in the car frame turns with the car); step: it walks towards the road at
+    that speed over the ground from t = 2 s."""
+    P = Predictor(dict(C.NOCHECK, native=dict(C.NEW, **dict(SP.PED_OFF, ped_onset=1.0, **native_cfg)), row_odds_max=0.0))
+    v, x, y, th, px, py = 6.5, 0.0, 0.0, 0.0, 40.0, -4.0
+    pred = None
+    for f in range(int(round(T / dt)) + 1):
+        t = f * dt
+        w = -0.07 if t >= 1.0 else 0.0
+        gx, gy = px, py + (step * max(0.0, t - 2.0) if step else 0.0)
+        cx = (gx - x) * math.cos(th) + (gy - y) * math.sin(th)
+        cy = -(gx - x) * math.sin(th) + (gy - y) * math.cos(th)
+        pred = P.update(K.msg(t, [SP.ped(cx, cy)], v=v, w=w), SP.STRAIGHT)
+        x, y, th = x + v * dt * math.cos(th + 0.5 * w * dt), y + v * dt * math.sin(th + 0.5 * w * dt), th + w * dt
+    return pred
+
+
+def test_a_pedestrian_who_stands_does_not_step_out_when_the_car_turns_towards_it():
+    """13:47:01 on 3 December 2026: the offset of a pedestrian waiting at a corner from the car's line fell from 4.0
+    to 1.5 m while the car bore right into the junction; `start_cross` went to 1.0 and the alert to imminent."""
+    cross = ("start_cross", "crossing")
+    a = SP.weight(_bearing_right({}), 5, cross)
+    b = SP.weight(_bearing_right({"ped_ground": 1.0}), 5, cross)
+    assert a > 0.5 and b < 0.15, (a, b)
+
+
+def test_a_step_over_the_ground_is_still_a_step():
+    cross = ("start_cross", "crossing")
+    # ... in the same turn
+    b = SP.weight(_bearing_right({"ped_ground": 1.0}, step=1.4), 5, cross)
+    assert b > 0.6, b
+
+    # ... and on a straight road the knob changes nothing at all (the line does not move under anyone)
+    def scene(t):
+        return [SP.ped(60.0 - 13.0 * t, -2.9 + 1.4 * max(0.0, t - 1.0))]
+    for T in (1.3, 1.6, 1.8):
+        p0, p1 = SP.ped_run(scene, {"ped_onset": 1.0}, T=T), SP.ped_run(scene, {"ped_onset": 1.0, "ped_ground": 1.0}, T=T)
+        assert abs(SP.weight(p0, 5, cross) - SP.weight(p1, 5, cross)) < 0.02, T
+        assert np.allclose(p0.traj, p1.traj, atol=0.02, equal_nan=True)
