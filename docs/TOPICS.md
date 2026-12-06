@@ -402,6 +402,20 @@ meaning but these:
 * `relocated` (the same `track_id` at another distance) is said only of a step up to max(2 m, 20 %), and not while
   the car stands; a larger one is `changed` / `cut_in` with a new `track_id`, while the car stands after 1.5 s of
   it.
+
+**What a lead is known by** (`lead.json` `acquire_known`, `learn_or_coast`, `brake_stop`, `coast_front_m`, with the
+blend read; off in the code; docs/RADAR.md section 19). No field changes its meaning but these:
+
+* `present` is true only of a lead acquired from frames that know its distance (`acquire_known`): "a lead, perhaps,
+  somewhere" stays in `vision` (`prob`, `dist_m`, `dist_std_m`) and is no track;
+* with `learn_or_coast`, while the car moves, a frame under `prob` 0.85 that the track learns no distance from is
+  `mode: "coast"`, `evidence: "weak"`, and `meas_age_s` counts from the last frame that taught it; `lost` after
+  1.5 s of such frames once the predicted distance has moved by more than max(1.5 m, 8 %) in them;
+* `v_lead_mps` of a predicted track does not pass zero by the track's own deceleration (`brake_stop`);
+* a track that is not measured in a frame and is predicted nearer than `coast_front_m` (the car's front) is `lost`.
+
+`parked` (only with `lead.json` `park_none`, not proposed): true while the selector is in P; then `present` is false
+whatever the track is, and `ego_state.signals` carries `gear`.
 | `none` | no track | `vision` still carries the raw value |
 
 `departed`: the standing regime ended because the lead moved away while ego still stands; true from that frame

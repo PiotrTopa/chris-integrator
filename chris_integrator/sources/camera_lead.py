@@ -88,6 +88,25 @@ DEFAULT_CFG = dict(
     # the distance's own error lives about a second (docs/RADAR.md section 13: autocorrelation 0.45 at 0.1 s, 0.15 at
     # 1 s): with `x_tau_s` a frame is taken as dt / x_tau_s of an independent one (None: each frame as a new one)
     x_tau_s=None,
+    # ---- what a lead is known by (docs/RADAR.md section 19; each off: the layer is what it was, bit for bit) ----
+    # With the blend read, a frame states how well it knows the hypothesis' distance (`xb`). `acquire_known`: a lead
+    # is acquired (and a persisting other hypothesis replaces the track) only from frames that know the distance to
+    # within the tolerance the acquisition asks successive frames to agree by (`acquire_tol_m`, `acquire_tol_rel`):
+    # two frames at the model's no-lead answer agree with each other and say nothing of a vehicle.
+    acquire_known=False,
+    # `learn_or_coast`: while the car moves, a frame the model is not sure of (under `blend_sure`) that the track
+    # learns no distance from (it states its own better than the frame can) is not a measurement of it: the track
+    # is predicted, says so (`coast`, `evidence: "weak"`, `meas_age_s` runs), keeps a pending other hypothesis, and
+    # is let go after `weak_coast_s` of such frames (as on frames under `drop_prob` that agree with it) once the
+    # prediction alone has moved its distance by more than the acquisition's tolerance. What has not moved against
+    # the car is where it was: at rest, and creeping in a queue, a lead once known stays.
+    learn_or_coast=False,
+    # `brake_stop`: the track's deceleration ends at standstill (a prediction that carries its braking through
+    # zero speed has the lead reversing)
+    brake_stop=False,
+    # `coast_front_m` (m from the reference camera; the car's own front): a lead that is not measured and whose
+    # prediction has come nearer than this is inside the car's outline: it is no longer ahead, and is let go
+    coast_front_m=None,
 )
 
 # Per road model, on top of DEFAULT_CFG; a key set by the user's config wins (chris-roadsense docs/lanes/L27-new-model-default.md, L29).
@@ -166,6 +185,8 @@ class CameraLeadModel(SensorModel):
         self.acq_prev = None
         self.ghost = None
         self._stands = False          # the car stands in this frame (the ego state's verdict)
+        self.v_prev = None            # the track's speed over ground as the last frame left it (`brake_stop`)
+        self.weak_d0 = None           # the track's distance when the frames stopped teaching it (`learn_or_coast`)
         self.z = None                 # the frame's raw hypothesis (for the `vision` block of the lead message)
         self.other = None             # another sensor's hit on the current track in this frame: (source, age_s)
 
@@ -204,6 +225,13 @@ class CameraLeadModel(SensorModel):
         if p < c["drop_prob"] or w <= 0.0:
             return dict(z, xb=xb, vb=vb)                            # (an unsure frame is compared as it is)
         return dict(z, x=max(z["x"] - w * k * gap, 0.5 * z["x"], 0.3), xb=xb, vb=vb)
+
+    def _knows(self, z):
+        """`acquire_known`: the frame knows its hypothesis' distance to within the acquisition's own tolerance."""
+        c = self.cfg
+        if not c["acquire_known"] or z is None or not z.get("xb"):
+            return True
+        return z["xb"] <= max(c["acquire_tol_m"], c["acquire_tol_rel"] * z["x"]) ** 2
 
     def _update_x(self, tr, x, rx, rb, i=X):
         """The distance update (i: another state's) of a frame whose error has a part that lasts (variance rb): the
@@ -287,6 +315,7 @@ class CameraLeadModel(SensorModel):
         self.last_meas = ts
         self.sx_bias = z["sx"]
         self.weak_s = 0.0
+        self.weak_d0 = None
         self.evidence = "strong"
         self.acq_score, self.acq_prev = 0.0, None
         self.version += 1
@@ -438,6 +467,8 @@ class CameraLeadModel(SensorModel):
             self.radar_only = 0.0
         if cur is None:
             self.evidence = "none"
+            if not self._knows(zm):                      # (`acquire_known`: a frame that does not know its distance
+                usable = strong = False                  # is no frame to an acquisition)
             if c["acquire_score"] is None:
                 self.acq = self.acq + 1 if strong else 0
                 if strong and self.acq >= c["acquire_frames"]:
@@ -483,9 +514,28 @@ class CameraLeadModel(SensorModel):
             self.stand = None
             tr.P[VX, VX] += 0.25
         st = self.stand
+        if c["brake_stop"]:
+            # the prediction to this frame took the speed through zero by the track's own deceleration: it stands
+            if self.v_prev is not None and self.v_prev >= 0.0 and tr.x[VX] < 0.0 and tr.x[AX] < 0.0:
+                tr.x[VX] = 0.0
+                tr.x[AX] = 0.0
         if c["dist_walk_rel"] and st is None:
             tr.P[X, X] += (c["dist_walk_rel"] * tr.x[X]) ** 2 * dt
         held = self.other is not None                    # another sensor has the track in this frame
+        self._step_frame(layer, z, v_ego, stands, ts, dt, weak, tr, st, held)
+        self.v_prev = float(tr.x[VX]) if self.cur is tr else None
+
+    def _inside(self, layer, tr, held, ts):
+        """`coast_front_m`: an unmeasured lead predicted inside the car's outline is let go. True when it was."""
+        f = self.cfg["coast_front_m"]
+        if f is None or held or tr.x[X] >= f:
+            return False
+        self._lose(layer, ts)
+        return True
+
+    def _step_frame(self, layer, z, v_ego, stands, ts, dt, weak, tr, st, held):
+        c = self.cfg
+        T = ts / NS
         if z is not None and z.get("xb") and z["p"] < c["acquire_prob"] and tr.P[X, X] <= z["xb"]:
             z, weak = None, (z if weak is None else weak)
         if z is None:
@@ -493,6 +543,8 @@ class CameraLeadModel(SensorModel):
             self.both_stand_s = 0.0
             self.weak_s += dt
             lim = c["stand_coast_s"] if st is not None else c["coast_s"]
+            if self._inside(layer, tr, held, ts):
+                return
             if weak is not None and self._weak_update(weak, v_ego):
                 # not confirmed, but not blind either: the frame agrees with the track in distance and speed
                 self.evidence = "weak"
@@ -535,9 +587,11 @@ class CameraLeadModel(SensorModel):
         jump = abs(nu) > c["gate_sigma"] * math.sqrt(s) and abs(nu) > max(c["gate_min_m"], c["gate_rel"] * tr.x[X])
         if jump:
             self.evidence = "none"
-            self._candidate(layer, z, v_ego, ts, nu)
-            if self.cur is not tr or self.cand is None:      # the track was replaced
-                return
+            knows = self._knows(z)                       # (`acquire_known`: another hypothesis is one that knows
+            if knows:                                    # its distance; a frame that does not is a miss)
+                self._candidate(layer, z, v_ego, ts, nu)
+                if self.cur is not tr or self.cand is None:      # the track was replaced
+                    return
             self.miss_s += dt
             self.weak_s += dt
             self.both_stand_s = 0.0
@@ -545,8 +599,35 @@ class CameraLeadModel(SensorModel):
             if c["blend_far_m"] is not None and stands:
                 wait = max(wait, c["stand_change_confirm_s"])
             if self.miss_s > max(c["coast_s"], wait + 0.2):
-                self._start(layer, z, v_ego, ts, "changed")
+                if knows:
+                    self._start(layer, z, v_ego, ts, "changed")
+                else:
+                    self._lose(layer, ts)
+            else:
+                self._inside(layer, tr, held, ts)        # (a frame that does not fit is no measurement of the track)
             return
+        if c["learn_or_coast"] and not stands and st is None and rb and float(tr.P[X, X]) <= rb and z["p"] < c["blend_sure"]:
+            # the car moves and the track learns no distance from this frame: it is predicted, not measured. The
+            # frame's speed and lateral place are taken as they are (they have their own lasting error, `vb`).
+            if self.weak_d0 is None:
+                self.weak_d0 = (float(tr.x[X]), 0.0)
+            self.weak_d0 = (self.weak_d0[0], self.weak_d0[1] + dt)
+            self.mode = "coast" if not held else "track"
+            self.both_stand_s = 0.0
+            self.miss_s = 0.0
+            self.weak_s = 0.0
+            self.evidence = "weak"
+            if vl is not None:
+                self._update_x(tr, vl, rv, vb, VX)
+            tr.update_scalar(Y, -z["y"], self._ry(z))
+            moved = abs(float(tr.x[X]) - self.weak_d0[0]) > max(c["acquire_tol_m"], c["acquire_tol_rel"] * self.weak_d0[0])
+            if self.weak_d0[1] > max(c["coast_s"], c["weak_coast_s"]) and moved \
+                    and not (held and self.radar_only <= c["radar_only_s"]):
+                self._lose(layer, ts)
+            else:
+                self._inside(layer, tr, held, ts)
+            return
+        self.weak_d0 = None
         self.cand = None
         self.miss_s = 0.0
         self.weak_s = 0.0
@@ -562,8 +643,11 @@ class CameraLeadModel(SensorModel):
             if vl is not None:
                 self._update_x(tr, vl, sv0 * sv0, vb, VX)
         else:
-            if not self._update_x(tr, z["x"], rxu, rb) and z["p"] < c["blend_sure"]:
-                self.evidence = "weak"
+            if not self._update_x(tr, z["x"], rxu, rb):
+                if z["p"] < c["blend_sure"]:
+                    self.evidence = "weak"
+                if not stands and self._inside(layer, tr, held, ts):     # (`coast_front_m`: not measured this frame)
+                    return
             if vl is not None:
                 self._update_x(tr, vl, rv, z.get("vb", 0.0), VX)
         tr.update_scalar(Y, -z["y"], self._ry(z) * (4.0 if st is not None else 1.0))

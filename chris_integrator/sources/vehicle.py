@@ -228,10 +228,19 @@ class VehicleSignals(Source):
     stale_s = 0.6
     counts = False
 
+    def __init__(self, gear=False, **kw):
+        super().__init__(**kw)
+        self.gear = bool(gear)             # also the selector position (`signals.gear`: "P", "R", "N", "D", "B")
+
     def measure(self, msg, ctx):
         t = msg["ts_mono_ns"] / NS
         b = (msg.get("controls") or {}).get("brake")
-        return [Meas("signal:brake", t, b, role="signal")] if isinstance(b, bool) else []
+        out = [Meas("signal:brake", t, b, role="signal")] if isinstance(b, bool) else []
+        if self.gear:
+            g = (msg.get("motion") or {}).get("gear")
+            if isinstance(g, str):
+                out.append(Meas("signal:gear", t, g, role="signal"))
+        return out
 
 
 class WheelsSource(Source):
