@@ -1222,6 +1222,17 @@ stays in the strip the car sweeps until the car would be at the further one and 
 has by then driven through the place of an object that is not seen now (`occ: "object"`, or no sighting for
 `screen_seen_s`); an object refuted so stays refuted (screen 1) until it is sighted again.
 
+`{"threat": {"brake_held": true}}` (false; lane TURNS, docs/DESIGN.md 17.4): what the driver is doing counts in the
+stages that ask for an action now. The time margin `tm_s` is measured on the car's futures, in which a braking
+dies away within two seconds; with this, while the car decelerates (the radar message's `ego.accel_mps2` below
+zero), the margin that warning and imminent are judged by is measured on the car's future with that deceleration
+carried on along the same path (braking at least as the future itself does): the record carries `"tm_held_s"`
+(the latest onset of full braking or steering on that motion, less the reaction time; `null`: that motion makes
+no contact with the object's footprint as it is, no margin runs out; absent: not measured, the margin is longer
+than a warning's exit threshold or the car does not decelerate). It is never shorter than `tm_s`. Information and
+caution, the threat numbers, the collision probability and `tm_s` itself are as they were: a conflict is said as
+early as before, and rises to warning or imminent only where what the driver is doing now does not avoid it.
+
 `tools/alert_truth.py run | sum | cmp`: the said episodes of the simulator's streets against the truth (true /
 arguable / false, the false ones by cause), the lead time on a scripted conflict's obstacle (the first said frame
 whose primary is the obstacle's own track), and the paired difference of two result sets with its bootstrap

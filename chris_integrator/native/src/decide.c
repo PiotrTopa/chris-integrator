@@ -457,6 +457,17 @@ typedef struct {               /* one object mode, sampled */
  * car, beyond the cap of a car that keeps its lane */
 static double dk_turn_rel = 0.0;
 
+/* (threat cfg brake_held, set by decide_frame for its call of dk_eval; 0: off) the deceleration the car has now
+ * (m/s^2, >= 0). A driver who brakes goes on braking (measured on the drives of 2 / 3 December 2026: a braking
+ * carried on is right to 0.1 m after 2 s, one that dies away within 2 s, as the futures have it, runs 0.4-0.8 m
+ * long after 2 s and 1.1-2.4 m after 3 s): the time margin of the stages that ask for an action NOW (warning,
+ * imminent) is measured on the car's mode with that deceleration carried on (dk_tm_held). dk_held: dk_clear follows
+ * that motion, not the mode's own (2: against the object's footprint as it is, not the inflated one); dk_tmh: per
+ * pair, the margin so measured (NaN: not measured) */
+static double dk_hold = 0.0;
+static int dk_held = 0;
+static double *dk_tmh = NULL;
+
 /* the car's own covariance of position at time tau: along and across its heading (a demand it holds with some
  * error: 1 sigma a t^2 / 2, bounded); dev: how far the future has left the line the car is on now (m) */
 static void dk_ego_cov(const double *cfg, double tau, double th, double dev, double *sxx, double *sxy, double *syy)
@@ -627,9 +638,29 @@ static int dk_clear(const DkCtx *C, int j, int k, double ts, double a_long, doub
     double x = 0.0, y = 0.0, th = 0.0;
     double Re = 0.5 * (cfg[DC_FRONT] + cfg[DC_REAR]) + cfg[DC_HALFW];
     DkRect er;                                   /* the car's footprint at (x, y, th): dk_ego_rect, once per pose */
+    const int held = dk_held;                    /* (cfg brake_held) the mode with the car's deceleration carried on */
     for (int i = 0; i < n; i++) {
         double tau = i * dt;
-        if (i <= i0) {
+        if (held && i <= i0) {
+            /* along the mode's path, braking at least as the car does now (and as the mode itself does) */
+            if (i == 0) {
+                s = e->s[0];
+                v = e->v[0];
+            } else {
+                double ap = i < n ? (e->v[i] - e->v[i - 1]) / dt : 0.0;
+                double acc = ap < -dk_hold ? ap : -dk_hold;
+                double v1 = v + acc * dt;
+                if (v1 < 0.0)
+                    v1 = 0.0;
+                s += 0.5 * (v + v1) * dt;
+                v = v1;
+            }
+            if (!(still && v == 0.0)) {
+                dk_path_at(e, s, &x, &y, &th, &hint);
+                still = v == 0.0;
+                dk_ego_rect(cfg, x, y, th, &er);
+            }
+        } else if (i <= i0) {
             if (i < C->i_course) {               /* the mode as it is: clear before its contact (dk_first_contact) */
                 s = e->s[i];
                 v = e->v[i];
@@ -643,6 +674,8 @@ static int dk_clear(const DkCtx *C, int j, int k, double ts, double a_long, doub
             er = e->er[i];
         } else {
             double ap = (e->v[i] - e->v[i - 1]) / dt;        /* the mode's own acceleration */
+            if (held && ap > -dk_hold)
+                ap = v > 0.0 ? -dk_hold : 0.0;
             double rb = tb > 0.0 ? (tau - ts) / tb : 1.0, rs = tsr > 0.0 ? (tau - ts) / tsr : 1.0;
             if (rb > 1.0)
                 rb = 1.0;
@@ -677,6 +710,11 @@ static int dk_clear(const DkCtx *C, int j, int k, double ts, double a_long, doub
             }
         }
         const DkRect *tg = &C->tgt[i];
+        DkRect asis;
+        if (held == 2) {                         /* the footprint as it is (a time margin needs a contact with that) */
+            dk_obj_rect(cfg, &C->ob[k], i, 0.0, 0.0, 0.0, 0.0, &asis);
+            tg = &asis;
+        }
         double ddx = tg->cx - er.cx, ddy = tg->cy - er.cy, RR = Re + tg->hl + tg->hw;
         int near = ddx * ddx + ddy * ddy <= RR * RR;
         if (near && !dk_apart(&er, tg)) {
@@ -761,6 +799,37 @@ static double dk_latest(const DkCtx *C, int j, int k, double a_long, double a_la
             hi = m;
     }
     return lo;
+}
+
+/* (cfg brake_held) the time margin on the car's mode with its present deceleration carried on: the latest onset of
+ * full braking or steering that still avoids, less the reaction time; inf where that motion makes no contact (what
+ * the driver is doing avoids it: no margin runs out) */
+static double dk_tm_held(const DkCtx *C, int j, int k, double along, double alat)
+{
+    double t_hit = 0.0, best = -1.0;
+    dk_held = 2;
+    if (dk_clear(C, j, k, C->g.n * C->g.dt, 0.0, 0.0, &t_hit)) {
+        dk_held = 0;
+        return INFINITY;
+    }
+    dk_held = 1;
+    for (int q = 0; q < 3; q++) {
+        const double al = q == 0 ? along : 0.0, at = q == 0 ? 0.0 : q == 1 ? alat : -alat;
+        if (!dk_clear(C, j, k, 0.0, al, at, NULL))
+            continue;
+        double lo = 0.0, hi = t_hit, tol = C->cfg[DC_TOLT];
+        while (hi - lo > tol) {
+            double m = 0.5 * (lo + hi);
+            if (dk_clear(C, j, k, m, al, at, NULL))
+                lo = m;
+            else
+                hi = m;
+        }
+        if (lo > best)
+            best = lo;
+    }
+    dk_held = 0;
+    return (best < 0.0 ? 0.0 : best) - C->cfg[DC_TREACT];
 }
 
 /* the collision probability over the horizon of ego mode j against object mode k */
@@ -1027,7 +1096,8 @@ static double dk_thw(const DkCtx *C, int j, int k)
     return (gap > 0.0 ? gap : 0.0) / v0;
 }
 
-static int dk_level(const double *thr, int set, int exit, double course, double tn, double tm)
+/* tmh: the time margin of warning and imminent (cfg brake_held: dk_tm_held; else tm itself) */
+static int dk_level(const double *thr, int set, int exit, double course, double tn, double tm, double tmh)
 {
     if (!(course > 0.5))
         return 0;
@@ -1035,7 +1105,7 @@ static int dk_level(const double *thr, int set, int exit, double course, double 
     int L = 0;
     for (int l = 0; l < 4; l++) {
         double tnmin = b[3 * l], tmmax = b[3 * l + 1];
-        if (tn >= tnmin || tm <= tmmax)
+        if (tn >= tnmin || (l < 2 ? tm : tmh) <= tmmax)
             L = l + 1;
     }
     return L;
@@ -1460,8 +1530,21 @@ static int dk_eval(const double *t, int N, const double *EG, int E, const double
                         pp[DP_TM] = (latest < 0.0 ? 0.0 : latest) - cfg[DC_TREACT];
                     }
                 }
-                int le = dk_level(thr, set, 0, pp[DP_COURSE], pp[DP_TN], isnan(pp[DP_TM]) ? INFINITY : pp[DP_TM]);
-                int lx = dk_level(thr, set, 1, pp[DP_COURSE], pp[DP_TN], isnan(pp[DP_TM]) ? INFINITY : pp[DP_TM]);
+                const double tm_p = isnan(pp[DP_TM]) ? INFINITY : pp[DP_TM];
+                double tm_h = tm_p;
+                if (dk_tmh != NULL)
+                    dk_tmh[(size_t)k * E + j] = NAN;
+                if (dk_hold > 0.0 && pp[DP_COURSE] > 0.5 && tm_p <= thr[((set * 2 + 1) * 4 + 2) * 3 + 1]) {
+                    /* the margin is short enough for a warning (its exit threshold): is it, with the car's braking
+                     * carried on? */
+                    tm_h = dk_tm_held(&C, j, k, along, alat);
+                    if (tm_h < tm_p)
+                        tm_h = tm_p;
+                    if (dk_tmh != NULL)
+                        dk_tmh[(size_t)k * E + j] = tm_h;
+                }
+                int le = dk_level(thr, set, 0, pp[DP_COURSE], pp[DP_TN], tm_p, tm_h);
+                int lx = dk_level(thr, set, 1, pp[DP_COURSE], pp[DP_TN], tm_p, tm_h);
                 pp[DP_LE] = le;
                 pp[DP_LX] = lx;
                 oo[DO_PC] += w0 * pp[DP_PC];
@@ -1623,7 +1706,7 @@ static PyObject *n_decide_draws(PyObject *self, PyObject *arg)
     X(unknown) X(stand) X(stand_path) X(cv_path) X(path) X(turn) X(none) X(information) X(caution) X(warning)          \
     X(imminent) X(threat_number) X(time_margin) X(collision_course) X(confirmed) X(coast) X(stationary) X(moving)   \
     X(p_place) X(hold) X(act_s) X(res_s) X(held) X(gaps) X(in_reach) X(side) X(s_m) X(clear_m) X(v_stop_mps) X(t_reach_s) \
-    X(occ) X(seen) X(exist) X(object) X(screen)
+    X(occ) X(seen) X(exist) X(object) X(screen) X(tm_held_s)
 #define X(n) S_##n,
 enum { DF_STRS(X) S_N };
 #undef X
@@ -1653,7 +1736,7 @@ enum {
     DX_AXIS_STD, DX_LANE_AXIS_P, DX_LANE_WEIGHT, DX_LANE_FLOOR, DX_STAND_MOVE, DX_LIST_MIN_P, DX_NC,
     /* further constants, read where the array reaches them (an array of DX_NC numbers: all off) */
     DX_HOLD = DX_NC, DX_HOLD_DECEL, DX_HOLD_REL, DX_HOLD_SIGMA, DX_HOLD_P, DX_HOLD_LEVEL, DX_TURN_REL, DX_SCREEN,
-    DX_SCREEN_EXIST, DX_SCREEN_SEEN, DX_NX
+    DX_SCREEN_EXIST, DX_SCREEN_SEEN, DX_BRAKE_HELD, DX_NX
 };
 #define DX_GET(tc, ntc, i, absent) ((ntc) > (i) ? (tc)[i] : (absent))
 #define DF_G 9.81
@@ -2391,7 +2474,7 @@ static PyObject *n_decide_frame(PyObject *self, PyObject *args)
     View vt, vfc, vtc, vthr, vg, veg, vmd, vrw, vln, vpx, vpy, vps;
     vt.held = vfc.held = vtc.held = vthr.held = vg.held = veg.held = vmd.held = vrw.held = vln.held = vpx.held = vpy.held = vps.held = 0;
     PyObject *res = NULL, *recs = NULL, *listed = NULL, *byid = NULL, *shown_new = NULL, *ego_modes = NULL, *detail = NULL;
-    double *mem = NULL;
+    double *mem = NULL, *tmh = NULL;
     DfObj *Q = NULL;
     PyObject **mname = NULL, **ename = NULL, **lrec = NULL;
     const double *t_own, *fc, *tc, *thr, *grid = NULL, *hego = NULL, *hmodes = NULL, *hrows = NULL, *hlanes = NULL;
@@ -2985,8 +3068,21 @@ static PyObject *n_decide_frame(PyObject *self, PyObject *args)
     {
         int nsim;
         dk_turn_rel = DX_GET(tc, ntc, DX_TURN_REL, 0.0);
+        /* (cfg brake_held) the car's deceleration now, carried on in the time margin of warning and imminent */
+        dk_hold = DX_GET(tc, ntc, DX_BRAKE_HELD, 0.0) > 0.5 && e_acc < 0.0 ? -e_acc : 0.0;
+        if (dk_hold > 0.0 && (tmh = (double *)PyMem_Malloc(((size_t)K * E + 1) * sizeof(double))) == NULL) {
+            dk_hold = 0.0;
+            dk_turn_rel = 0.0;
+            PyErr_NoMemory();
+            goto done;
+        }
+        for (size_t i = 0; tmh != NULL && i < (size_t)K * E; i++)
+            tmh[i] = NAN;
+        dk_tmh = tmh;
         const int rc = dk_eval(t, N, EG, E, OH, DK_OHC, M, MD, K, cfg, thr, (int)(nthr / 24), PO, OO, &steps, &nsim);
         dk_turn_rel = 0.0;
+        dk_hold = 0.0;
+        dk_tmh = NULL;
         if (rc < 0)
             goto done;
     }
@@ -3117,6 +3213,8 @@ static PyObject *n_decide_frame(PyObject *self, PyObject *args)
                     bad |= df_set(r, S_a_req, ar) < 0;
                     bad |= df_set(r, S_ttb_s, df_r(p[DP_TTB], 2)) < 0 || df_set(r, S_tts_s, df_r(p[DP_TTS], 2)) < 0 ||
                            df_set(r, S_tm_s, df_r(p[DP_TM], 2)) < 0;
+                    if (tmh != NULL && !isnan(tmh[(size_t)(q->first + km) * E + j]))     /* (cfg brake_held; null: no contact) */
+                        bad |= df_set(r, S_tm_held_s, df_r(tmh[(size_t)(q->first + km) * E + j], 2)) < 0;
                     int me = (int)oo[DO_WHY];
                     bad |= df_setb(why, S_mode, mname[q->first + km]) < 0 || df_set(why, S_p0, df_r(ms[2 * km], 3)) < 0 ||
                            df_set(why, S_p, df_r(ms[2 * km + 1], 3)) < 0 || df_setb(why, S_ego_mode, ename[j]) < 0 ||
@@ -3246,6 +3344,7 @@ out:
                         ego_modes, horizon, detail ? detail : Py_None);
 done:
     PyMem_Free(mem);
+    PyMem_Free(tmh);
     PyMem_Free(Q);
     PyMem_Free(mname);
     PyMem_Free(ename);
