@@ -184,7 +184,9 @@
                                    from 4.0 to 1.5 m at 1.1 m/s, start_cross 1.0, imminent). With this the place of the \
                                    frame before is carried by the car's own motion and read against the line of now:    \
                                    what the line itself moved there is taken out of the anchor (lane TURNS,              \
-                                   docs/DESIGN.md 17.4). 0: the offsets as they come */
+                                   docs/DESIGN.md 17.4). 0: the offsets as they come */                                  \
+    X(ego_axle_m, 1.5)          /* ... the frame's origin (the reference camera) is this far ahead of the rear axle,    \
+                                   about which the car turns (the radar's AXLE_M, the object layer's ref_to_axle_m) */
 
 enum {
 #define X(n, d) PC_##n,
@@ -1812,6 +1814,11 @@ static void ped_step(PCtx *c, PObj *q, double dt)
     const int ground = cfg[PC_ped_ground] > 0.5;
     const int has_c = q->o[PO_CX] == q->o[PO_CX] && q->o[PO_CY] == q->o[PO_CY];
     const double ox = has_c ? q->o[PO_CX] : q->o[PO_X], oy = has_c ? q->o[PO_CY] : q->o[PO_Y];
+    double d_pt = q->d;                 /* (cfg ped_ground) the offset of that very point (q->d may be read along a needle) */
+    if (ground) {
+        double s_pt;
+        pp_project(&c->base, ox, oy, &s_pt, &d_pt);
+    }
     if (!(st[PS_INIT] > 0.5) || dt <= 0.0) {
         if (!(st[PS_INIT] > 0.5)) {
             st[PS_DANCH] = st[PS_DPREV] = q->d;
@@ -1819,7 +1826,7 @@ static void ped_step(PCtx *c, PObj *q, double dt)
             if (ground) {
                 st[PS_XLAST] = ox;
                 st[PS_YLAST] = oy;
-                st[PS_DLAST] = q->d;
+                st[PS_DLAST] = d_pt;
             }
         }
         return;
@@ -1827,13 +1834,14 @@ static void ped_step(PCtx *c, PObj *q, double dt)
     if (ground && st[PS_XLAST] == 0.0 && st[PS_YLAST] == 0.0 && st[PS_DLAST] == 0.0) {
         st[PS_XLAST] = ox;                                      /* (a track first taken for a pedestrian now) */
         st[PS_YLAST] = oy;
-        st[PS_DLAST] = q->d;
+        st[PS_DLAST] = d_pt;
     } else if (ground) {
         /* where it was a frame ago, in the frame of now (the car's motion over dt: an arc of its speed and yaw
-         * rate), against the centre line of now: what that place's offset has changed by is the line's own
-         * movement, not the pedestrian's */
+         * rate about its rear axle, the frame's origin ego_axle_m ahead of it), against the centre line of now:
+         * what that place's offset has changed by is the line's own movement, not the pedestrian's */
         const double dth = c->ego[PE_W] * dt, ds = (c->ego[PE_V] > 0.0 ? c->ego[PE_V] : 0.0) * dt;
-        const double tx = ds * cos(0.5 * dth), ty = ds * sin(0.5 * dth), cs = cos(dth), sn = sin(dth);
+        const double la = cfg[PC_ego_axle_m], cs = cos(dth), sn = sin(dth);
+        const double tx = ds * cos(0.5 * dth) + la * (cs - 1.0), ty = ds * sin(0.5 * dth) + la * sn;
         const double rx = st[PS_XLAST] - tx, ry = st[PS_YLAST] - ty;
         double sl, dl;
         pp_project(&c->base, cs * rx + sn * ry, -sn * rx + cs * ry, &sl, &dl);
@@ -1842,7 +1850,7 @@ static void ped_step(PCtx *c, PObj *q, double dt)
         st[PS_DPREV] += shift;
         st[PS_XLAST] = ox;
         st[PS_YLAST] = oy;
-        st[PS_DLAST] = q->d;
+        st[PS_DLAST] = d_pt;
     }
     /* a change of the place faster than anyone runs is the track's correction, not a step: the place it stood at
      * goes with it (the change over the time since the place last changed: between two boxes a track is carried) */
