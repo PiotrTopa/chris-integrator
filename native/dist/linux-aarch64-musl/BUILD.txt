@@ -3,10 +3,10 @@ image: alpine:edge (linux/arm64)
 compiler: cc (Alpine 15.2.0) 15.2.0
 python headers: Python 3.14.10
 numpy in the test run: 2.5.5
-source sha256: 5b698bc77442602f017338af1639b5405ceac75cb504a861a5d601571a2f5688
-source sha256 (predict.c, included): cba50f2e51119e2abc47bea689ed865c485565ce195833eb22fdc559d29ac04a
-source sha256 (decide.c, included): 217d092646cc0489da48e36fcebad13e0a373ee1db645be5d59bc013776ab760
+source sha256: 1323598dfe1b82ab451f3c408ca1908992626c29999367d94e729a91cbab04ba
+source sha256 (predict.c, included): a4e7d345bd2ef303643ef8ef4c00ed518b366ccdc215386698e8893590be1a21
+source sha256 (decide.c, included): 69d96fac12c29660226d41b0af204dae92320b0a641257d783553139d3890d54
 source sha256 (egomotion.c, included): c5de6f5efb11b3dddd5b1ae69b7d7bd8730f45bc58fc4660e746c7d7aeadb7f5
-binary sha256: fdb3e1dc32321a4f29fe544ce9a54e567cdae112f740a1cba92345c2cc8d5e8a
+binary sha256: 0e6cf6b474de3a3be36ff0ddb8d21e62595af729cfa6bd77a0396b853e33cf25
 .....................s...                                                [100%]
-24 passed, 1 skipped in 397.56s (0:06:37)
+24 passed, 1 skipped in 388.40s (0:06:28)
