@@ -125,6 +125,15 @@ DEFAULT_CFG = dict(
     # for screen_seen_s): the next vehicle of a queue, kept standing behind a leader that has driven off through
     # its place. A leader driving into a standing vehicle in plain view screens nothing
     screen=False, screen_exist=0.9, screen_seen_s=0.5,
+    # What the driver is doing counts (False: off; lane TURNS, docs/DESIGN.md 17.4). The time margin is what an
+    # unprepared driver has left to BEGIN the last avoiding action, on the car's futures, in which a braking dies
+    # away within two seconds. A driver who is braking has begun, and goes on (measured: the car's deceleration
+    # carried on is right to 0.1 m after 2 s; the futures run 0.4-0.8 m long after 2 s and 1.1-2.4 m after 3 s, into
+    # what the driver is braking for). With this the margin of the stages that ask for an action now (warning,
+    # imminent) is measured on the car's future with its present deceleration carried on (`tm_held_s` in the record;
+    # null: that motion makes no contact, no margin runs out); information and caution are as they were (a conflict
+    # if the braking eased: said as early as before). Nothing changes while the car does not decelerate
+    brake_held=False,
 )
 
 
@@ -214,7 +223,8 @@ class ThreatModel:
                          # (DX_HOLD..): a standing vehicle of two places: the level held while the range can still resolve
                          1.0 if c["place_hold"] else 0.0, c["place_hold_decel"], c["place_hold_range_rel"],
                          c["place_hold_sigma"], c["place_hold_p"], float(c["place_hold_level"]),
-                         c["ego_turn_rel"], 1.0 if c["screen"] else 0.0, c["screen_exist"], c["screen_seen_s"]], float)
+                         c["ego_turn_rel"], 1.0 if c["screen"] else 0.0, c["screen_exist"], c["screen_seen_s"],
+                         1.0 if c["brake_held"] else 0.0], float)
 
     def frame(self, objects, ego, futures=None, path=None, road=None, shown=None, opt=0):
         """One radar message's decision (decide.c `decide_frame`): objects, ego: the message's; futures: a

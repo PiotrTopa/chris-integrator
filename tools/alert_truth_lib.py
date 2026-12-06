@@ -23,7 +23,7 @@ import math
 import random
 from collections import defaultdict
 
-OBSTACLE_ROLES = ("stopped_in_lane", "half_in_lane", "crossing_ped")
+OBSTACLE_ROLES = ("stopped_in_lane", "half_in_lane", "crossing_ped", "pulling_out")
 SAME_WAY = ("lead", "slow_lead", "adjacent", "overtaken", "stopped_in_lane", "parked", "half_in_lane")
 EGO_HALF_W = 0.88
 EGO_FRONT = 2.1
@@ -119,7 +119,7 @@ def cause(row):
     real = tr["clear_m"] < 0.1 or tr["role"] == "stopped_in_lane"
     if tr["role"] in ("slow_lead", "lead") and abs(tr["d_centre"]) < 1.5:
         real = True
-    if tr["role"] == "crossing_ped" and tr.get("moving"):
+    if tr["role"] in ("crossing_ped", "pulling_out") and tr.get("moving"):
         real = True
     if real:
         return "real"

@@ -1735,6 +1735,177 @@ Not solved, and why:
 * The driver's following law is one driver's on six sessions; nothing is learnt per drive. `ego_turn_rel` and the
   arc's numbers are of the same sessions (1 h 17 min, 1100 frames in turns).
 
+### 17.4 Own turns, car parks, and the stages of a driver who is braking (lane TURNS, 2026-12-06)
+
+The said `obstacle_ahead` episodes of the drives of 2 and 3 December 2026 with a verdict from the camera frames
+(84 and 53 on the car; re-run through the whole stack with the car's configuration: 46 and 52, of which 14 and 24
+reach imminent; the tracker's stream of a re-run is the same for every knob below, so the comparisons are of the
+same objects at the same times) were read scan by scan against what the car then drove (the radar message's
+speed and yaw rate integrated; steering wheel, gear and brake from the `vehicle` topic) and what the objects'
+tracks then did. Tools: `/home/piotr/scratch/turns/tools` (`trace.py`, `cause.py`, `geom.py`, `swing.py`,
+`steer.py`, `brake.py`, `egoerr.py`, `cmp.py`).
+
+**Why a parked car beside the car's way became a conflict** (the own-turn and car-park class; every episode of it
+that the re-run still says):
+
+| cause | episodes (3 Dec; 2 Dec) | what the scans show |
+|---|---|---|
+| the car's `path` future follows the road model's plan, and the plan swings | 17:46:38; 10:04:09, 10:04:26, 14:29:53 | no line is tracked and there is no map: the centre line is `road.plan` (`roadgeom`: `vision.from: plan`). At 10-15 m ahead it moves by 2-9 m between two samples half a second apart (10:04:07-09: +2.6, -7.1, -2.8, -4.4 m from the line then driven; 10:04:26: -8.6 m for one sample), and the episode is said in the half second in which it points at a parked car. That future holds 0.78-0.94 of the weight (`ego_path_p` 0.95: a lane's prior), and the yaw rate is compared with the line's turn over the next 5 m only, where it still agrees. The parked car stands 2.7-4.3 m (its middle) beside the line then driven |
+| the turn is not over, or turns back | 15:16:21 / 15:16:25; 10:04:42 | a left turn onto a main road in two phases (yaw rate 0.57, 0.20, 0.54 rad/s within 3.5 s; the steering wheel 400, 140, 270 degrees): while the steering eases the arc of the car's motion and the plan both straighten, 3.6-6 m outside the line driven after 3 s, through the cars standing on the far side (2.5-3.7 m beside the line driven). 10:04:42: right, then left round a parked estate within 2 s |
+| the car drives at it, and turns a second later | 13:56:04 | 6.4 m/s, braking 1.1 m/s^2, a parked car 15.7 m straight ahead at the end of the lane (2.5 s); the wheel turns 0.7 s later |
+| the track's place | 13:41:13, 15:15:25, 15:16:18; 14:00:00 | the lead round a bend, not seen for 1-2 s (the sun), carried on at 6 m with a spread of 5-8 m (it was at 25 m); a parked car 3 m short in range; a passed car's track, not seen for 0.8-1.4 s, carried into the car's outline at 1.2-1.5 m/s across (spread 2.4 x 3.3 m); a track 0.9 m wide whose middle is 1.2 m from the line driven |
+| a young track's velocity | 14:27:26 | 0.9 s old, read oncoming at 4.8 m/s (it stood) |
+| not reproduced by the re-run, or said on something else | 13:55:25 (the pedestrian of 13:55:30, on the line the car then drove: arguable), 13:56:56 (4 s earlier, another car), 13:57:42, 17:08:13, 10:04:34, 10:04:37, 14:30:25 (not said) | |
+
+**The car's futures against what it drove**, measured on the five sessions (28 578 frames with both futures):
+
+| | lateral error after 2 s / 3 s: median (ninth decile), m |
+|---|---|
+| the `path` future on a lane's centre (tracked lines), below 6 m/s; 6-12 m/s | 0.07 (0.18) / 0.10 (0.24); 0.10 (0.26) / 0.13 (0.39) |
+| ... the centre line then moves by less than 0.15 m in half a second in | 98 %; 89 % of the frames |
+| the `path` future on a plan-made centre, below 6 m/s, by how far the plan moved at its far end in the last half second: under 0.15 m; 0.3-0.6 m; 0.6-2 m; 2 m and more | 0.15 (0.41) / 0.26 (0.69); 0.31 (1.12) / 0.50 (2.04); 0.50 (1.4) / 0.79 (2.3); 0.75 (1.63) / 1.43 (3.08) |
+| ... the plan moves by 0.3 m and more in; by a metre and more in | 62 %; 34 % of the frames |
+| the arc of the car's own motion (`ctra`) in the same frames | 0.11 (0.42) / 0.33 (1.28); 0.25 (0.87) / 0.90 (2.35); 0.23 (0.85) / 0.57 (2.5); 0.27 (0.76) / 0.85 (2.15) |
+| ... the plan is nearer the line driven after 3 s than the arc in | 33-59 % of the frames |
+| arcs at low speed (1.5-6 m/s, the wheel beyond 90 degrees; 714 samples): of the yaw rate; of the yaw rate and its trend; of the steering wheel's angle (0.000351 / m per degree, fitted); of the angle and its rate | 0.26 (1.03) / 0.76 (2.75); 0.20 (0.87) / 0.63 (2.38); 0.27 (1.05) / 0.76 (2.71); 0.20 (0.85) / 0.64 (2.32) |
+
+The steering wheel's angle (2 Hz on the bus; taken at its own stamp, the best case) says nothing the yaw rate does
+not: the two arcs differ by 0.01-0.03 m. No reverse gear was driven. In a manoeuvre the car's place after 3 s is
+known to a metre or two (1 sigma) whichever future is asked, and to the driver alone.
+
+**Tried and withdrawn**, each measured on the recordings:
+
+* `ego_plan_p` 0.5: the prior of the `path` future where the centre line is the plan alone (measured: the plan is
+  the better of the two in half of the frames). Of the class it takes none: where the plan is wrong the arc is as
+  often wrong the other way (13:57:42 is said new, at imminent; 15:15:25 rises to warning); a true warning comes
+  1.2 s later (13:46:59), and the simulator's centre line is always the plan (it sends no lane lines): every
+  conflict in a bend would lose half its weight. Not kept in the code.
+* An upper bound of "the car's place is not known in a turn": `ego_turn_rel` 1.0 (a whole lateral move as 1 sigma)
+  and the evidence rule for every object (`entry_evidence_young_s` without end). The class stays (13:56:04,
+  13:56:56, 15:15:25, 15:16:18, 17:46:38; 10:04:09, 10:04:42, 14:00:00 are said as before), and two arguable ones
+  are lost (13:46:13, 15:49:18). The futures point at the parked car: the probability that the line as
+  extrapolated crosses it is an honest 0.3-0.9, and caution asks for 0.25.
+
+What these episodes have in common is not a wrong probability. The required braking is 0.4-1.8 m/s^2 (threat
+number 0.05-0.24: under caution's 0.30 in every one); they are said by the time margin, which at 3-6 m/s runs out
+3.5 s before a contact (a second and a half of reaction, a second and a half of margin, half a second to stop): 12-
+20 m ahead of a car that is steering through a car park. Whether the driver, who is steering, has seen the parked
+car is not in any future. That is the decision's reading of a driver in a manoeuvre, and it is not changed here
+(no threshold, hold or suppression is touched).
+
+**Imminent.** 46 % (3 Dec) and 30 % (2 Dec) of the said episodes reach imminent. Where the computation stood:
+
+* *The stage is a time, and at town speed the time is two seconds.* Imminent is `tm_s <= 0`: the last onset of
+  full braking or steering, less the reaction time (1.47 s, the ninth decile of an unprepared driver). The true
+  ones enter it at a time to contact of 2.05-2.2 s every time (13:40:58, 13:50:50, 13:52:37, 15:26:44, 17:19:13,
+  17:40:03), with a threat number of 0.2-0.3 (what is required: 2 m/s^2).
+* *The driver's braking was not counted.* The car's futures let an acceleration die away within 2 s
+  (`acc_tau_s`). Measured while the car brakes at 0.7-2 m/s^2 (1 800 frames): such a future runs 0.41-0.83 m long
+  after 2 s and 1.1-2.4 m after 3 s (median); the deceleration carried on is within 0.16 m after 2 s and 0.5 m
+  after 3 s. 15:26:40-45: the driver brakes at 1.4-1.9 m/s^2 for four seconds and stands 1.8 m short of a standing
+  car; the `path` future (0.93) drives into it, the `follow` future (0.02: the car is faster than its leader by
+  more than its speed's spread, so it is "not following") stops where the car did. The suppression rule (braking
+  at 0.9 of what is required and 2 m/s^2 at least) is missed at 1.9 m/s^2.
+* *A standing pedestrian "stepped out" when the car turned.* 13:47:01: the car bears right into a junction (0.15
+  rad in 2 s); the offset of a pedestrian waiting at its corner from the car's line falls from 4.0 to 1.5 m at
+  1.1 m/s, and `ped_onset`, which reads a step from that offset, gives `start_cross` 1.0: imminent in an episode
+  that began as a caution on a slowing car. 09:35:05: the same on a hedge taken for a person in a left turn.
+* *It is entered at once and shown for two seconds.* Entry needs one frame (`entry_hold_s` 0; also where the
+  evidence rule applies: nothing has to add up to zero), and the stage is shown for `min_hold_s` 2 s whatever
+  follows: the median time at imminent of the 38 episodes is 2.0 s. Of the 76.2 s said at imminent on the two days
+  the object's level at that moment is imminent for 23.2 s, held by the exit thresholds for 4.9 s, below them for
+  15.6 s, and for 32.6 s the object is no longer listed at all. That is the alert logic as designed (section 17:
+  entry and exit holds, minimum holds); the latch is not what holds it: with `{"latch_imminent": false}` the same
+  frames are at imminent (70.9 s either way with the knobs below). Not changed here.
+
+**What is built** (each off in the code's defaults; with them off the three captures of
+`/home/piotr/scratch/cost-rest`, a whole re-run session and the simulator's standard set are what they were):
+
+* `brake_held` (decide threat; `dk_tm_held`, `dk_clear`, `dk_level`). While the car decelerates, the time margin
+  that WARNING and IMMINENT are judged by is measured on the car's future with its present deceleration carried
+  on along the same path (braking at least as that future itself does): the latest onset of full braking or
+  steering on that motion, less the reaction time (`tm_held_s`; null: that motion makes no contact with the
+  object's footprint as it is: what the driver is doing avoids it, no margin runs out). Information and caution,
+  the threat numbers, the collision probability and `tm_s` are untouched: a conflict is said when it was (the
+  futures as they are: "if the braking eased"), and it asks for action now only where the action in progress does
+  not suffice. The margin so measured is never the shorter one. A driver who does not brake is judged as before.
+* `ped_ground` (predict native; `ped_step`). The first step of a pedestrian is a movement over the ground: the
+  place of the frame before is carried by the car's own motion (about its rear axle, `ego_axle_m`) and read
+  against the centre line of now; what the line itself moved there is taken out of the place the pedestrian
+  stood at. Three state columns per object more.
+* The simulator (`sim/roaduser_sim.py` `TURN_SCENARIOS`, not in the lists the other tools walk; `turn_parked` of
+  17.3 is the turn past a parked row): `turn_far_queue` (a right turn at 4.5 m/s, radius 9 m, into a street in
+  whose other lane five cars stand up to the junction), `aisle` (a car-park lane between parked rows after a left
+  turn of 7 m radius, 4 m/s), `aisle_pull_out` (a car of the row pulls out 2.6 s before the car's front is at its
+  corner), `aisle_ped` (a pedestrian steps out of a gap 1.8 s before); the driver does not react in the last two.
+  Tests: `tests/test_turns.py`.
+
+**Measured: the recordings** (base: the car's configuration; the knobs: both; first said against the base's):
+
+| | base | with `brake_held` and `ped_ground` |
+|---|---|---|
+| 3 Dec: said; reaching imminent | 52; 24 (46 %) | 52; 20 (38 %) |
+| 2 Dec: said; reaching imminent | 46; 14 (30 %) | 45; 13 (29 %) |
+| true (13 + 12 said) | 7 + 0 reach imminent | every one first said at the base's frame (17:19:13 one frame, 0.05 s, later); 3 + 0 reach imminent: 13:40:58, 13:50:48, 15:26:40 imminent -> caution, 13:46:59 imminent -> warning; 09:54:06, 10:00:15, 14:14:16, 14:23:00 warning -> caution; 15:43:14 (a track 1.5 s old), 17:19:13 (one frame at a held margin of 0.0 s) and 17:40:02 (the driver not braking) stay at imminent |
+| arguable (10 + 8 said) | 6 + 2 reach imminent | every one first said at the base's frame, at the same stage but 14:05:12 (warning -> caution) |
+| own turn / car park (8 + 8 said) | 3 + 2 reach imminent | 8 + 8 said, 3 + 2 at imminent; 13:56:04 warning -> caution |
+| the other false ones | 17 + 18 said | 17 + 16: 09:35:05 / 09:35:09 are gone (the hedge taken for a person no longer "steps out" in the car's left turn) |
+| said at caution / warning / imminent, both days | 83.2 / 35.0 / 76.2 s | 94.1 / 26.1 / 70.9 s |
+
+By knob: `brake_held` alone gives every stage change above but 13:46:59 (which stays at imminent on the pedestrian)
+and leaves every episode said at its frame; `ped_ground` takes 13:46:59's imminent and 09:35:05.
+
+**Measured: the simulator** (`tools/alert_truth.py`, the car's tracker knobs, `pace` idle 5 Hz; the standard sets:
+six streets and two pedestrian controls x seeds 1-3, the scripted conflicts x seeds 1-3, day and night; the turn
+sets: `turn_parked`, `turn_far_queue`, `aisle`, `narrow_oncoming`, `queue_start` and `aisle_pull_out`, `aisle_ped`,
+`queue_start_stall` x seeds 1-6, day and night; paired over the same runs):
+
+| | false episodes | conflicts warned; lost / gained / later / earlier |
+|---|---|---|
+| knobs off, this tree against 70807ec (`detin_pose_scale+lead`) | the result file is the same, byte for byte | |
+| `brake_held`, standard set `detin_pose_scale+lead` | 39 -> 39 | 45 -> 45; 0 / 0 / 0 / 0. Of the said episodes two go imminent -> warning (`stopped_brake_14`, the driver brakes for the standing car; one of them is first said 0.09 s later: a warning's entry hold where imminent has none) and one warning -> caution (`slow_lead`) |
+| `ped_ground`, the same | 39 -> 39 | 45 -> 44; 1 (`ped_between_parked_13` seed 2 by day: 0.40 s before -> not before the run's end, 0.3 s before) / 0 / 0 / 1 (`child_between_parked_13` 0.71 -> 0.96 s) |
+| both, the same | 39 -> 39 | 45 -> 44; 1 / 0 / 0 / 1 (those) |
+| both, standard set `scale+lead` | 28 -> 28 | 40 -> 40; 0 / 0 / 1 (`ped_early_13` 0.61 -> 0.53 s) / 0 |
+| both, turn set `detin_pose_scale+lead` | 34 -> 34 (`narrow_oncoming` 26, the four others 2 each) | 23 -> 23 of 36 (`aisle_pull_out` 8 of 12, 0.42-0.72 s before; `aisle_ped` 3 of 12; `queue_start_stall` 12 of 12); 0 / 0 / 0 / 0 |
+| both, turn set `scale+lead` | 30 -> 30 (`narrow_oncoming` 17, `turn_parked` 8, `aisle` 3, `turn_far_queue` 2) | 5 -> 5 of 36; 0 / 0 / 0 / 0 |
+| `ped_ground`, the four pedestrian conflicts and two controls x seeds 1-10, day and night (`detin_pose_scale+lead`) | 17 -> 17 | 15 -> 14 of 80; 1 (the one above) / 0 / 0 / 5 (by 0.09-0.25 s) |
+
+`brake_held` moves no warning of the simulator: its driver brakes in one scenario only. `ped_ground` is not free of
+price: where the centre line is a polyline re-made every frame its far end slides over the ground by 0.02-0.05 m a
+frame (0.3 m/s at 30-40 m), and with that taken out the place a pedestrian "stood at" settles differently after a
+hop of the track: in the one run lost it was 0.09 m nearer the road when the step began, and the crossing futures
+reached their weight 0.3 s later; in six others earlier. The car-park conflicts are warned of late or not at all
+with or without the knobs (the track of a car that pulls out says "it stands" for a second, a pedestrian's track
+stays where it stood: docs/RADAR.md), and the controls of the turn sets are all but silent with the car's
+tracker knobs: the simulator does not reproduce the recordings' class.
+
+**Cost** (`tools/cost_bench.py run`, the three captures with the car's configuration, three runs each on the P52,
+alternated, medians; without -> with both knobs): `bench` 1.367 -> 1.388 ms per road frame (predict 0.036 -> 0.038,
+decide 0.028 -> 0.028); `sim1` 3.865 -> 3.783 (predict 0.395 -> 0.383, decide 0.251 -> 0.244); `sim2` 3.875 -> 3.940
+(predict 0.401 -> 0.408, decide 0.205 -> 0.210); a run differs from the next by 0.1-0.2 ms. Nothing that shows:
+`brake_held` simulates a few more evasions for a pair whose margin is under a warning's while the car decelerates
+(none otherwise), `ped_ground` projects one point per pedestrian per frame. Not measured on the phone.
+
+**Proposed for the car** (the alert stays in shadow): `/etc/chris/decide.json` `{"threat": {"brake_held": true}}`
+and `/etc/chris/predict.json` `{"native": {"ped_ground": 1}}`, added to what is there.
+
+Not solved, and why:
+
+* **The own-turn and car-park class.** It is said as before (13:56:04 one stage lower). The car's futures cannot
+  know a manoeuvre two to three seconds ahead (table above), the tracker's place of what is passed at two metres
+  is the tracker's, and what is left is the time margin's reading of a driver who is steering at 4 m/s: a matter
+  of what the alert takes a manoeuvring driver to have seen, which no threshold was changed to decide. The
+  measured levers: the plan's own swing as a sample of its error (2 m and more: the `path` future is off by more
+  than a metre after 3 s in 64 % of the frames); the driver's reaction time, which for a driver in a manoeuvre is
+  not an unprepared one's.
+* **Imminent** is still entered in one frame and shown for its two seconds, and still reached on young tracks,
+  oncoming traffic read as crossing or turning (13:50:27, 15:15:55, 15:47:09, 17:43:34) and tracks carried on
+  unseen: 20 of 52 and 13 of 45 episodes with the knobs.
+* The `follow` future of a car that closes on a standing vehicle and brakes for it (0.02 of the weight at
+  15:26:42): the predictor's own remedy for what `brake_held` reads in the decision layer.
+* Oncoming traffic at junctions and in bends, next-lane traffic in the car's own turns: not looked into.
+
 ## 18. Learnt values across drives (lane DECIDE, 2026-11-23)
 
 `chris_integrator/learnt.py` (the store) and `chris_integrator/learners.py` (the learners' adapters and the plug-in

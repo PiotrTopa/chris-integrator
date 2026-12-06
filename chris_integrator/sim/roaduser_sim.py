@@ -3524,12 +3524,98 @@ YOUNG_SCENARIOS = {"parked_pass": sc_parked_pass, "overtake_alongside": sc_overt
                    "oncoming_queue": sc_oncoming_queue}
 
 
+# ---- lane TURNS: the car's own turns and car parks (docs/DESIGN.md 17.4) ----------------------------------------------
+def sc_turn_far_queue(seed, night):
+    """A turn at a junction with a standing queue on the far side (3 December 2026, 15:16:21 / 15:16:25): the car
+    slows from 8 to 4.5 m/s and turns right by 90 degrees on a radius of 9 m into a two-way street; in that street's
+    other lane (3.2-3.5 m left of the car's line after the turn: straight ahead of the car before and in it) five
+    cars stand nose to tail up to the junction, facing it. The car's line passes the first by 1.5 m and more; in
+    the turn its straight-on future and its arc of the moment run through the queue. Nothing here is a conflict."""
+    rng = random.Random(seed * 101 + 61)
+    s_t = 45.0
+    arc = 0.5 * math.pi * 9.0
+
+    def actors(w):
+        a, s = [], s_t + arc + rng.uniform(4.0, 6.0)
+        for k in range(5):
+            a.append(Actor(100 + k, "car", "parked", s, lateral=[(0, rng.uniform(3.2, 3.5))],
+                           yaw_rel=math.pi + rng.gauss(0.0, 0.03)))
+            s += 4.5 + rng.uniform(1.0, 2.0)
+        a += _parked_row(rng, 200, s_t + arc + 14.0, s_t + arc + 70.0, -1, lat=(2.5, 3.0), p_gap=0.3, p_truck=0.0)
+        return a
+    return dict(T=20.0, speed=[(0, 8.0), (2.0, 8.0), (4.5, 4.5), (10.0, 4.5), (13.0, 8.0)],
+                curv=[(0, 0.0), (s_t, 0.0), (s_t, -1 / 9.0), (s_t + arc, -1 / 9.0), (s_t + arc, 0.0)],
+                actors=actors, lead_range_m=70.0 if night else 100.0,
+                layout=dict(n_left=0, n_right=0, oncoming=True, park_right=0.5, park_left=0.0))
+
+
+def _aisle(seed, k, what):
+    """A car-park lane between rows of parked cars on both sides (their middles 2.5-2.9 m from the car's line), driven
+    at 4 m/s after a left turn into it (90 degrees, radius 7 m, at 3.5 m/s). what: None (nothing happens: the
+    control); "car": a car of the right row pulls out (2 m/s by then, its middle 0.9 m from the car's line: its body
+    0.9 m into the strip the car sweeps) when the car's front reaches its rear corner (`collision_t`; it has been
+    moving for 2.6 s then, from when the car was 12 m away); "ped": a pedestrian steps out of a gap in the right row at 1.3 m/s, 1.8 s
+    before the car's front is there."""
+    rng = random.Random(seed * 101 + k)
+    v, s_t, arc = 4.0, 22.0, 0.5 * math.pi * 7.0
+    s_o = s_t + arc + 30.0 + rng.uniform(-2.0, 2.0)
+    speed = [(0, 3.5), (9.0, 3.5), (10.5, v)]
+    curv = [(0, 0.0), (s_t, 0.0), (s_t, 1 / 7.0), (s_t + arc, 1 / 7.0), (s_t + arc, 0.0)]
+    spec = dict(T=26.0, speed=speed, curv=curv, lead_range_m=40.0,
+                layout=dict(n_left=0, n_right=0, oncoming=False, park_right=0.9, park_left=0.9))
+    dur, v_end = 2.6, 2.0
+    if what is not None:
+        w0 = World(seed=1, scenario=dict(T=40.0, speed=speed, curv=curv), targets=[], statics=False)
+        s_hit = s_o - 2.25 + 0.5 * v_end * dur if what == "car" else s_o
+        t_col = float(np.interp(s_hit - _EGO_FRONT - CAM_TO_AXLE, w0.s - w0.s[0], w0.t - w0.t0))
+        spec.update(T=t_col - 0.3, collision_t=t_col, approach=v, mode="cruise")
+
+    def actors(w):
+        a = [x for x in _parked_row(rng, 100, s_t + arc + 4.0, s_t + arc + 70.0, -1, lat=(2.5, 2.9), p_gap=0.15, p_truck=0.0)
+             if what is None or abs(x.s0 - s_o) >= x.L / 2 + (3.0 if what == "ped" else 2.25 + 0.8)]
+        a += _parked_row(rng, 200, s_t + arc + 4.0, s_t + arc + 70.0, +1, lat=(2.5, 2.9), p_gap=0.15, p_truck=0.0)
+        a += _parked_row(rng, 300, 2.0, s_t - 4.0, -1, lat=(2.6, 3.0), p_gap=0.3, p_truck=0.0)
+        if what == "car":
+            tc = spec["collision_t"]
+            a.append(Actor(700, "car", "pulling_out", s_o, speed=[(0, 0.0), (tc - dur, 0.0), (tc, v_end), (tc + 3.0, 3.0)],
+                           lateral=[(0, -2.8), (tc - dur, -2.8), (tc, -0.9), (tc + 1.5, 0.0)]))
+        elif what == "ped":
+            tc, vp = spec["collision_t"], 1.3
+            a.append(Actor(610, "human", "crossing_ped", s_o, speed=[(0, 0.0)],
+                           lateral=[(0, -2.9), (tc - 2.32 / vp, -2.9), (tc, -0.58), (tc + 4.0, -0.58 + 4.0 * vp)]))
+        return a
+    spec["actors"] = actors
+    return spec
+
+
+def sc_aisle(seed, night):
+    """A car-park lane between parked rows after a turn into it, nothing happening (the control of the two below)."""
+    return _aisle(seed, 62, None)
+
+
+def sc_aisle_pull_out(seed, night):
+    """A car-park lane: a parked car pulls out 2.6 s before the car's front is there (15:16:16 on 3 December 2026). The
+    driver does not react."""
+    return _aisle(seed, 63, "car")
+
+
+def sc_aisle_ped(seed, night):
+    """A car-park lane: a pedestrian steps out of a gap in the parked row 1.8 s before the car's front is there. The
+    driver does not react."""
+    return _aisle(seed, 64, "ped")
+
+
+# (not in ALERT_SCENARIOS; `turn_parked` of DRIVER_SCENARIOS is the turn past a parked row)
+TURN_SCENARIOS = {"turn_far_queue": sc_turn_far_queue, "aisle": sc_aisle, "aisle_pull_out": sc_aisle_pull_out,
+                  "aisle_ped": sc_aisle_ped}
+
+
 def scenario(name, seed=1, night=False, world=None):
     """A ScenarioWorld by name (SCENARIOS, PREDICT_SCENARIOS, EGO_SCENARIOS, STALE_SCENARIOS, DRIVER_SCENARIOS,
-    YOUNG_SCENARIOS or ALERT_SCENARIOS). world: world
+    YOUNG_SCENARIOS, TURN_SCENARIOS or ALERT_SCENARIOS). world: world
     options (e.g. {"dims_spread": True}); also read from CHRIS_SIM_DET's "world" key (explicit `world` wins)."""
     fn = SCENARIOS.get(name) or PREDICT_SCENARIOS.get(name) or EGO_SCENARIOS.get(name) or STALE_SCENARIOS.get(name) \
-        or DRIVER_SCENARIOS.get(name) or YOUNG_SCENARIOS.get(name) or ALERT_SCENARIOS[name]
+        or DRIVER_SCENARIOS.get(name) or YOUNG_SCENARIOS.get(name) or TURN_SCENARIOS.get(name) or ALERT_SCENARIOS[name]
     spec = fn(seed, night)
     return ScenarioWorld(spec, seed=seed, name=name, night=night, world=world)
 

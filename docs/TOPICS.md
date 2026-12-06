@@ -742,6 +742,14 @@ constants, each a switch):
   `ped_onset_v_min` 0.6 m/s, and anything away from the road. After 4 s away the place it has reached is where
   it stands. With the place following the pedestrian every 0.05 s the crossing futures hold 0.5 0.6 s after
   the step and 0.9 after 0.8 s, where they held 0.07 while the tracker said "it stands".
+* `ped_ground` (0; lane TURNS, docs/DESIGN.md 17.4; `predict.json` `{"native": {"ped_ground": 1}}`): the step of
+  `ped_onset` is a movement over the ground. The offset it is read from is the one from the road's centre line,
+  and that line is the car's own way: where the car turns, or the road model's plan swings, the line moves under
+  a pedestrian who stands, and the offset "came towards the road" (a pedestrian waiting at a junction's corner
+  while the car bore into it: `start_cross` 1.0). With this the place of the frame before is carried by the car's
+  own motion over the frame (its speed and yaw rate) and read against the centre line of now; what the line itself
+  has moved there is taken out of the place it stood at. On a road whose line does not move under anyone the
+  futures are what they were.
 * `ped_cov` (0): a pedestrian's crossing futures (`start_cross`, `crossing`) start with the place's own
   covariance turned into the walking direction, not a round one of the same size.
 
@@ -1235,6 +1243,17 @@ scaled by 1 - P(screened), and its record carries `"screen": P`. A future of the
 stays in the strip the car sweeps until the car would be at the further one and is then still the nearer one, or
 has by then driven through the place of an object that is not seen now (`occ: "object"`, or no sighting for
 `screen_seen_s`); an object refuted so stays refuted (screen 1) until it is sighted again.
+
+`{"threat": {"brake_held": true}}` (false; lane TURNS, docs/DESIGN.md 17.4): what the driver is doing counts in the
+stages that ask for an action now. The time margin `tm_s` is measured on the car's futures, in which a braking
+dies away within two seconds; with this, while the car decelerates (the radar message's `ego.accel_mps2` below
+zero), the margin that warning and imminent are judged by is measured on the car's future with that deceleration
+carried on along the same path (braking at least as the future itself does): the record carries `"tm_held_s"`
+(the latest onset of full braking or steering on that motion, less the reaction time; `null`: that motion makes
+no contact with the object's footprint as it is, no margin runs out; absent: not measured, the margin is longer
+than a warning's exit threshold or the car does not decelerate). It is never shorter than `tm_s`. Information and
+caution, the threat numbers, the collision probability and `tm_s` itself are as they were: a conflict is said as
+early as before, and rises to warning or imminent only where what the driver is doing now does not avoid it.
 
 `tools/alert_truth.py run | sum | cmp`: the said episodes of the simulator's streets against the truth (true /
 arguable / false, the false ones by cause), the lead time on a scripted conflict's obstacle (the first said frame

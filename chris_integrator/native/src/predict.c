@@ -175,7 +175,18 @@
                                    straight line below 1.5 m/s) */                                                     \
     X(ego_arc_r_min, 5.0)                                                                                             \
     X(ego_yaw_trend_s, 0.5)     /* ... the yaw rate goes on changing as it has over the last half second, for this     \
-                                   long (steering under way; 0: the yaw rate as it is) */
+                                   long (steering under way; 0: the yaw rate as it is) */                              \
+    X(ped_ground, 0.0)          /* 1: a pedestrian's first step (ped_onset) is a movement over the GROUND. The offset   \
+                                   it is read from is the one from the road's centre line, and that line is the car's   \
+                                   own way: where the car turns, or the road model's plan swings, the line moves under  \
+                                   a pedestrian who stands (13:47:01 on 3 December 2026: the car bore right into a      \
+                                   junction by 0.15 rad in 2 s, the offset of a pedestrian waiting at its corner fell   \
+                                   from 4.0 to 1.5 m at 1.1 m/s, start_cross 1.0, imminent). With this the place of the \
+                                   frame before is carried by the car's own motion and read against the line of now:    \
+                                   what the line itself moved there is taken out of the anchor (lane TURNS,              \
+                                   docs/DESIGN.md 17.4). 0: the offsets as they come */                                  \
+    X(ego_axle_m, 1.5)          /* ... the frame's origin (the reference camera) is this far ahead of the rear axle,    \
+                                   about which the car turns (the radar's AXLE_M, the object layer's ref_to_axle_m) */
 
 enum {
 #define X(n, d) PC_##n,
@@ -221,7 +232,9 @@ enum { PO_X, PO_Y, PO_VX, PO_VY, PO_AX, PO_AY, PO_SX, PO_SY, PO_SVX, PO_SVY, PO_
 /* an object's kept state */
 enum { PS_INIT, PS_T, PS_LANE, PS_INT = PS_LANE + P_NLANE, PS_D = PS_INT + P_NM, PS_DR, PS_PDD, PS_PDR, PS_PRR, PS_V, PS_A, PS_PVV,
        PS_PVA, PS_PAA, PS_TSTAND, PS_TMOVE, PS_LMAP, PS_TKERB, PS_TOP, PS_DIR, PS_TLANE, PS_GSTAND, PS_PSL, PS_MOVED, PS_DANCH,
-       PS_TON, PS_DPREV, PS_TCH, P_NS = 48 };
+       PS_TON, PS_DPREV, PS_TCH, PS_XLAST, PS_YLAST, PS_DLAST, P_NS = 51 };
+/* PS_XLAST, PS_YLAST, PS_DLAST (a pedestrian, cfg ped_ground): its place in the car frame of the frame before and its
+ * offset from that frame's centre line */
 /* PS_MOVED: it has been seen to move (half a second of "it moves" on end): its lane is then also what its way of
  * moving has shown over time. PS_DANCH, PS_TON, PS_DPREV, PS_TCH (a pedestrian, cfg ped_onset): the offset at which
  * it stood, for how long it has been away from it towards the road, its offset when that last changed and how long
@@ -1798,12 +1811,46 @@ static void ped_step(PCtx *c, PObj *q, double dt)
     }
     if (!(cfg[PC_ped_onset] > 0.5))
         return;
+    const int ground = cfg[PC_ped_ground] > 0.5;
+    const int has_c = q->o[PO_CX] == q->o[PO_CX] && q->o[PO_CY] == q->o[PO_CY];
+    const double ox = has_c ? q->o[PO_CX] : q->o[PO_X], oy = has_c ? q->o[PO_CY] : q->o[PO_Y];
+    double d_pt = q->d;                 /* (cfg ped_ground) the offset of that very point (q->d may be read along a needle) */
+    if (ground) {
+        double s_pt;
+        pp_project(&c->base, ox, oy, &s_pt, &d_pt);
+    }
     if (!(st[PS_INIT] > 0.5) || dt <= 0.0) {
         if (!(st[PS_INIT] > 0.5)) {
             st[PS_DANCH] = st[PS_DPREV] = q->d;
             st[PS_TON] = st[PS_TCH] = 0.0;
+            if (ground) {
+                st[PS_XLAST] = ox;
+                st[PS_YLAST] = oy;
+                st[PS_DLAST] = d_pt;
+            }
         }
         return;
+    }
+    if (ground && st[PS_XLAST] == 0.0 && st[PS_YLAST] == 0.0 && st[PS_DLAST] == 0.0) {
+        st[PS_XLAST] = ox;                                      /* (a track first taken for a pedestrian now) */
+        st[PS_YLAST] = oy;
+        st[PS_DLAST] = d_pt;
+    } else if (ground) {
+        /* where it was a frame ago, in the frame of now (the car's motion over dt: an arc of its speed and yaw
+         * rate about its rear axle, the frame's origin ego_axle_m ahead of it), against the centre line of now:
+         * what that place's offset has changed by is the line's own movement, not the pedestrian's */
+        const double dth = c->ego[PE_W] * dt, ds = (c->ego[PE_V] > 0.0 ? c->ego[PE_V] : 0.0) * dt;
+        const double la = cfg[PC_ego_axle_m], cs = cos(dth), sn = sin(dth);
+        const double tx = ds * cos(0.5 * dth) + la * (cs - 1.0), ty = ds * sin(0.5 * dth) + la * sn;
+        const double rx = st[PS_XLAST] - tx, ry = st[PS_YLAST] - ty;
+        double sl, dl;
+        pp_project(&c->base, cs * rx + sn * ry, -sn * rx + cs * ry, &sl, &dl);
+        const double shift = dl - st[PS_DLAST];
+        st[PS_DANCH] += shift;
+        st[PS_DPREV] += shift;
+        st[PS_XLAST] = ox;
+        st[PS_YLAST] = oy;
+        st[PS_DLAST] = d_pt;
     }
     /* a change of the place faster than anyone runs is the track's correction, not a step: the place it stood at
      * goes with it (the change over the time since the place last changed: between two boxes a track is carried) */
