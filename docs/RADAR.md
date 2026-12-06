@@ -2577,3 +2577,209 @@ stated sigma (16:00:07); `seen_primary` against the holds; the simulator's rows 
 to a stop at a red light, said with the car's set and not with the proposed one or the base: not traced); the
 exception `Hyp: an object that does not exist` (two re-runs of the proposed set, 26 Nov 15:20 and 1 Dec 10:01: lane
 HYPDROP's).
+
+## 19. What a lead is known by: the shown lead (lane LEADREG, 2026-12-06)
+
+The review of the three drives of 3 December (13:37 low sun, 15:03 dusk and rain, 17:03 night and rain) found the
+shown lead worse than on 2 December: a distance jump at standstill on each drive, a lead shown for ten minutes with
+the selector in P, distances under 1.5 m and lead speeds down to -5 m/s in the driver log while driving, three speed
+steps a minute on the first drive, and a tracked object under the shown lead in 76 % of the moving time at night.
+Each was traced on the recorded messages (`/home/piotr/scratch/leadreg/tools`: `lrun.py` replays the estimator's
+lead of a session, `meas.py` / `tab.py` the review's measures, `near.py`, `tracks.py`, `vsteps.py`, `blend.py`,
+`lost.py`, `lcover.py`; the frames of the named moments were looked at).
+
+**Nothing of the shown lead changed between 2 and 3 December.** The shown lead is the estimator's object layer's
+in every state (section 14): `sources/camera_lead.py`, last changed on 1 December (the blend). No tracker object is
+ever its source and none of the tracker's switches (sections 15 to 18) reaches it; `view`, the driver log and
+`fused` read the `lead` topic as it is (no column is mixed up: the driver log's rows are the topic's values). The
+replay of the estimator alone reproduces every named moment. What changed is what the road model said: all of the
+findings but one are a lead **the layer did not know the distance of**, which the low sun, the dusk and the night
+of 3 December produced more of than the day of 2 December did.
+
+### What was found
+
+* **The jumps at standstill (13:53:16, 30.4 -> 9.3 m; 15:26:08; 17:23:46) are not a lead.** In all three the car
+  stands first at a line with no vehicle ahead (frames). The model says "a lead, perhaps": probability 0.4 to 0.7 at
+  its no-lead answer (25 to 31 m, stated sigma 8 to 9 m). The acquisition (`acquire_score`: the probabilities of
+  successive frames that agree with each other) is met by the no-lead answer, which agrees with itself; read as a
+  blend those frames say nothing of a distance, so the track starts stating 11 to 14 m of sigma and is shown at
+  30 m. Then the model names a vehicle crossing the junction for one to three frames (0.94 at 9.7 m; 0.92 / 0.93 at
+  16 / 14 m; 0.84 at 16 m) and the track, which knows nothing, goes there in one frame. The same on 1 December
+  (20:55:37, 21:07:20), 2 December 14:03:31 (33 m for 6 s, no jump: nothing crossed).
+* **Parked (15:04:45 to 15:14:58, selector in P).** The car faces a lawn with trees; no road, no vehicle (frames).
+  The model says a lead with probability 0.50 to 0.68 (median 0.60) at 12 to 15 m for ten minutes; 3.5 % of its
+  frames are above 0.87 (people passing). It is the same acquisition from frames that do not know a distance, kept
+  as "both stand, weak evidence": 6 m (3.5 to 15), stated sigma 5 to 8 m. The object tracker has no object there
+  (its `r_lead` of those minutes is a parked car 23 to 25 m ahead across the lawn, flagged in the path).
+  It is not a held tracker object and `lead_hold` has no part in it.
+* **Distances under 1.5 m while driving (down to 0.3 m), lead speeds below zero.** Two mechanisms, 18 episodes in
+  the recordings of 30 November to 3 December:
+  * *Tracks that never knew their distance* (10): acquired at 0.5 to 0.65 from a vehicle beside the car in a turn
+    or at the model's answer for an empty road, with 9 to 25 m of sigma; the first frames and the car's yaw move
+    them by metres; they are predicted into the car and held at the object layer's floor of 0.3 m, where the lead
+    is presented in one frame and not in the next (1 Dec 17:52:20, 3 Dec 15:15:46).
+  * *A known track that the frames stopped teaching* (8): 13:46:58 is the pattern. The lead (an SUV 22 m ahead)
+    leaves into a turning lane; the model names the next vehicle, which stands 34 m ahead, with probability 0.55
+    to 0.86 for 3.5 s, its distance right to a metre. The track takes the speed (0.3 m/s: "it stands") and no
+    distance: every frame's blend error is stated larger than the track's own sigma (0.6 to 1.0 m), so the track
+    "knows better", is not touched, and no frame is far enough out to be another hypothesis (the gate includes the
+    blend's 9 to 12 m). Each such frame was still counted as a measurement (`mode: "track"`, the miss timers and a
+    pending other hypothesis cleared), so the track ran on its prediction at -6 m/s for 3.5 s, to 0.4 m at 4.7 m/s
+    where the model said 12 m, with nothing to end it. At 13:47:02.6 two frames of 0.90 and 0.93 start another
+    hypothesis and one of 0.85 clears it.
+  * *The speeds* (15:25:39, -4.2 m/s in the log, -5.2 by the last row; 1 Dec 18:09:26): a braking lead that the
+    model loses; the prediction keeps the track's deceleration (-6 to -8 m/s^2 as fitted) through zero.
+  The display showed the same values (`view` draws `lead.dist_m`).
+* **The speed steps are the road model's own.** Of the 31 steps of 2 m/s and more between half-second samples on
+  the 13:37 drive (re-run), in 23 the median of the model's own lead speed over five frames moves with it by
+  1.2 m/s or more, 4 more are frame-to-frame noise of 1.5 m/s and more, 4 are the filter's; in 24 the model's
+  probability is under 0.9 inside the step, 15 are at 40 m and beyond (13:46:09 to 13:46:13: a lead 50 m ahead,
+  5 m to the side, probability 0.55 to 0.8, its speed read 11.1, 3.1, 6.6, 8.1, 6.5, 4.6, 0.5, 4.7, 2.6, 1.3, 1.5,
+  8.7 m/s in twelve successive frames). The same shares on 17:03 (18 of 21 the model's) and on 2 December (14 of 22).
+* **The tracked object under the shown lead at night.** While the road model is sure (0.9 and above) and the lead
+  is within 40 m, the tracker has the lead's object in 97 / 98 / 96 % of the moving time of the three drives: night
+  and rain are covered. The 76 % of the 17:03 drive is two other things: 28 % of its moving lead time (324 s) was
+  shown on frames under 0.9 (23 % and 12 % on the two drives before), where an object is there in a third of the
+  time, and a sure lead beyond 40 m has its object in 83 % (142 s) against 95 to 100 % by day: the detector's
+  yield at range at night (1.48 boxes a pass).
+* **The blend at speed, measured again** (unsure frames between sure ones that agree, within half a second on both
+  sides, all recordings of 30 November to 3 December, 2148 frames; `blend.py`). At probability 0.85 to 0.95 the
+  correction the layer takes out (D0 = 30 m + 4.5 s x the speed) is larger than the blend that is there:
+
+  | the car's speed | frames | raw distance minus the sure neighbours': median, rms | read as a blend: median, rms | share of the correction that is real: median (quartiles) |
+  |---|---|---|---|---|
+  | at rest | 666 | +0.48 m, 1.08 | -0.34 m, 0.71 | 0.59 (0.28, 0.90) |
+  | 0.3 to 3 m/s | 178 | +0.26, 0.99 | -0.50, 0.94 | 0.37 (0.09, 0.74) |
+  | 3 to 8 m/s | 205 | +0.59, 2.13 | -1.40, 2.31 | 0.30 (-0.13, 0.76) |
+  | 8 to 14 m/s | 433 | +1.10, 4.01 | -1.42, 3.80 | 0.41 (-0.13, 1.21) |
+  | above 14 m/s | 535 | +2.39, 4.92 | -1.64, 4.10 | 0.57 (0.05, 1.32) |
+
+  Under 0.85 (96 frames) the raw distance is 1.6 to 11 m long and the reading takes 0.2 to 1.1 of it. Read as a
+  blend the shown distance of a lead the model is 0.85 to 0.95 sure of is 0.3 to 1.6 m short; between 3 and 8 m/s
+  the reading is no better than none. Not changed here (below).
+
+### What is built (keys of `lead` in `lead.json`; each off in the code: with them off every message is what it was)
+
+* **`acquire_known`** (`sources/camera_lead.py` `_knows`, `process`, `_step_frame`). With the blend read every frame
+  states what it does not know of its hypothesis' distance (`xb`). A frame counts for an acquisition only where
+  that is within the tolerance by which the acquisition asks successive frames to agree (`acquire_tol_m` 1.5 m,
+  `acquire_tol_rel` 8 %: at rest a probability of 0.87 and more within 19 m; 0.93 at 20 m and 8 m/s; 0.8 at 60 m
+  and 14 m/s); a persisting other hypothesis replaces the track only from such frames, and a track whose frames
+  have been far out for the change time without one is let go, not moved. A lead is a vehicle at a distance; "a
+  lead, perhaps, somewhere" is the model's `vision` block of the message, as before.
+* **`learn_or_coast`** (`_step_frame`). While the car moves, a frame under `blend_sure` (0.85) that the track learns
+  no distance from is not a measurement of it: `mode` is `coast`, `evidence` `weak`, `meas_age_s` runs, a pending
+  other hypothesis is kept; the frame's speed and lateral place are taken with their own errors as before. The
+  track is let go after `weak_coast_s` (1.5 s) of such frames once its distance has moved by more than the
+  acquisition's tolerance since they began. What has not moved against the car is where it was: at rest (as
+  before: a lead once known stays through unsure seconds, the stand of 21:00 on 1 December) and creeping in a
+  queue. A frame of 0.85 and more that teaches nothing confirms the track as before (at 13 m/s a track that states
+  0.5 m learns nothing from frames of 0.92 to 0.98: 17:28:50).
+* **`brake_stop`** (`_step`). The prediction of the lead's track to a frame does not take its speed through zero by
+  its own deceleration: it stands. A lead that the frames measure reversing is followed.
+* **`coast_front_m`** (m from the reference camera: the car's own front, 2.1 m as the tracker and the decision layer
+  have it; `_inside`). A lead that is not measured in a frame (no frame, a frame that does not fit, one it learns
+  no distance from) and whose prediction is nearer than this is inside the car's outline: it is let go. (The
+  object layer's floor of 0.3 m and the flicker at it are then not reached by a predicted lead.)
+* **`park_none`** (`core/lead.py`; the selector position as `ego_state.signals.gear`, from the vehicle's `vehicle`
+  message, sent only with the knob: `sources/vehicle.py` `VehicleSignals`). With the selector in P no lead is
+  presented (`present` false, `parked` true); the track goes on inside and is the lead at once when P is left.
+  Built and measured, **not proposed**: with `acquire_known` the lead of the lawn is gone without it, and what is
+  left in P are vehicles that are there (2 December 13:50 to 13:59, nine minutes in P 4.1 m behind a car, the
+  model at 0.99; 3 December 17:03:58 to 17:06:13, 5.5 m, the tracker's object under it in 128 of 136 s). Whether a
+  car parked in front of a parked car is "a lead" is the owner's to say; the knob is there for "no".
+
+Tests: `tests/test_lead_known.py` (the knobs off in the code; the no-lead answer with one frame of a crossing
+vehicle: shown and stepping as recorded, not acquired with `acquire_known`; a sure lead acquired at the same frame
+as before; the stand with unsure seconds holds with every knob on; the lead that leaves: into the car as recorded,
+predicted, said so and let go with `learn_or_coast`, the standing vehicle the lead once the model knows it; a lead
+followed at 13 m/s on frames of 0.92 to 0.98 is kept; a braking lead reverses as recorded and stands with
+`brake_stop`, a measured reversing lead is followed; `coast_front_m`; `park_none` and the gear signal).
+
+### Measured (the estimator's lead of every session of 30 November to 3 December, replayed; `tab.py`)
+
+Before: `{"blend_far_m": 30}` (the car's). After: the four proposed knobs added. Lead frames at the road frames'
+rate; jumps, stands and speed steps on samples half a second apart, as the review took them from the recorded
+`view` (the review's own counts of the car's drives: one jump on each drive of 3 December, 3.27 / 0.39 / 0.78 speed
+steps a minute).
+
+| | 30 Nov + 1 Dec 10:01, day | 1 Dec 17:50, dusk | 1 Dec 20:52, night, rain | 2 Dec, day (3 sessions) | 3 Dec 13:37, low sun | 3 Dec 15:03, dusk, rain (3 sessions) | 3 Dec 17:03, night, rain |
+|---|---|---|---|---|---|---|---|
+| lead shown, min | 14.7 -> 12.1 | 14.5 -> 13.2 | 6.9 -> 6.7 | 62.9 -> 60.9 | 11.2 -> 10.1 | 42.0 -> 30.3 | 32.9 -> 30.4 |
+| ... at standstill, min | 6.8 -> 5.5 | 2.8 -> 2.2 | 3.6 -> 3.4 | 24.6 -> 24.2 | 2.6 -> 2.2 | 25.4 -> 15.0 | 13.3 -> 12.8 |
+| jumps at standstill (3 m and 25 %) | 1 -> 0 | 0 -> 0 | 2 -> 0 | 0 -> 0 | 2 -> 0 | 2 -> 1 | 1 -> 0 |
+| stands of 5 s and more / with a spread of 3 m | 16 / 1 -> 14 / 0 | 8 / 0 -> 6 / 0 | 5 / 1 -> 5 / 1 | 34 / 5 -> 33 / 4 | 5 / 0 -> 5 / 0 | 33 / 6 -> 32 / 4 | 19 / 2 -> 18 / 0 |
+| speed steps of 2 m/s a minute of lead (of 4 m/s: count) | 2.18 (2) -> 2.23 (2) | 3.10 (8) -> 2.57 (5) | 1.30 (0) -> 0.90 (0) | 0.76 (10) -> 0.72 (10) | 2.77 (5) -> 2.29 (3) | 0.60 (7) -> 0.36 (3) | 0.64 (1) -> 0.36 (0) |
+| frames with a distance under 1.5 m above 3 m/s (episodes) | 0 -> 0 | 37 (5) -> 0 | 10 (1) -> 0 | 6 (2) -> 0 | 19 (3) -> 0 | 29 (5) -> 0 | 1 (1) -> 0 |
+| frames with a lead speed under -2 m/s (episodes) | 0 -> 0 | 8 (1) -> 0 | 0 -> 0 | 0 -> 0 | 0 -> 0 | 3 (1) -> 0 | 0 -> 0 |
+| lead shown with a stated sigma above 3 m and 30 %, s | 176 -> 46 | 105 -> 28 | 91 -> 69 | 122 -> 25 | 65 -> 12 | 713 -> 38 | 149 -> 36 |
+
+The knobs one by one (all sessions together; each column adds to the one before; the last is the proposed set
+without `acquire_known`):
+
+| | the car's | `acquire_known` | + `learn_or_coast` | + `brake_stop` | + `coast_front_m` 2.1 | the last three alone |
+|---|---|---|---|---|---|---|
+| jumps at standstill | 8 | 2 | 1 | 1 | 1 | 8 |
+| frames under 1.5 m above 3 m/s (episodes) | 102 (17) | 10 (4) | 1 (1) | 1 (1) | 0 | 0 |
+| frames with a lead speed under -2 m/s | 11 | 11 | 11 | 0 | 0 | 0 |
+| shown with a stated sigma above 3 m and 30 %, s | 1421 | 365 | 254 | 254 | 254 | 1291 |
+| lead shown, min | 185.1 | 164.5 | 163.7 | 163.7 | 163.7 | 184.2 |
+
+* **The named moments.** 13:53:16 and 17:23:46: no lead is shown before, at or after the crossing vehicle's frames.
+  15:26:08: none until 15:26:09.95; then the model names the crossing bus with 0.89 to 0.96 for two seconds (12 to
+  18 m as read) and that is acquired and settles from 16.7 to 12.3 m within its first second (the one jump left: a
+  lead the road model itself is sure of where there is none; section 13's open point). The lawn: no lead in the
+  ten minutes. 13:46:58: the track says `coast` from 13:46:58.6 and is let go at 13:47:00.5 at 8.3 m (as recorded:
+  shown down to 0.4 m until 13:47:02.4); the standing vehicle is the lead from 13:47:02.1 at 10.4 m (the car's
+  set: from 13:47:02.9). In those two seconds the prediction is still wrong, by up to 14 m, and says that it is a
+  prediction. 15:25:39: the lead's speed stays at 0 (as recorded: -4.3 m/s).
+* **What is no longer shown, and whether it was there.** Against the car's own recorded tracker (3 December; an
+  object within max(2 m, 20 %) along and 1.5 m beside): of the lead time that is gone while driving (44 + 73 +
+  118 s on the three drives) 8 + 16 + 8 s had a tracked object at the shown place; 1 to 3 s of it was on frames
+  of 0.9 and more. Of the lead time that stays, the tracker has the object in
+
+  | moving / standing | 2 Dec 09:32 | 2 Dec 13:49 | 3 Dec 13:37 | 3 Dec 15:03 | 3 Dec 17:03 |
+  |---|---|---|---|---|---|
+  | the car's | 94 / 93 % | 89 / 97 % | 86 / 80 % | 90 / 54 % | 77 / 93 % |
+  | the proposed set | 97 / 97 % | 93 / 98 % | 92 / 95 % | 96 / 93 % | 85 / 97 % |
+
+  (the review's 85 / 89 / 76 % and 79 / 53 / 93 % of the car's own `view` are the first row's). At night what is
+  left without an object is the lead shown on frames under 0.9 (210 s, an object in 48 %) and the sure lead beyond
+  40 m (141 s, 84 %).
+* **The stand of 21:00 on 1 December** (the blend's reference, 20:59:30 to 21:00:29) is what it was: one lead, 7.6 /
+  8.5 / 11.7 m at the 5th / 50th / 95th percentile, before and after. The night ride keeps its lead (6.9 -> 6.7
+  min); what goes are two acquisitions at the no-lead answer (20:55:37, 21:07:20 to 21:07:43).
+* **The tracker, the prediction and the decision do not read the lead topic**: with the four knobs on, the `radar`,
+  `radar_fut` and `decide` streams of whole-stack re-runs (1 December 20:52, 3 December 13:37, the car's knobs) are
+  line for line those with the knobs off (`cost_bench.py diff`; so are `lanes`, `speed_limit` and `rules`). The
+  rain lane's gains (the lead has an object in rain) are the tracker's and are untouched. What differs: `lead`,
+  `tracks`, `view`, `fused`, and 5 of 5947 `signs` messages of the night ride (the sign context reads a sign
+  inside the lead's rectangle as a sign on a vehicle: a lead that is not shown has no rectangle).
+
+### Proposed for the car, and what is not solved
+
+In the phone's `lead.json`, added to `"blend_far_m": 30.0`:
+**`"acquire_known": true, "learn_or_coast": true, "brake_stop": true, "coast_front_m": 2.1`**.
+
+Not solved, and why:
+
+* **A lead the road model is sure of where there is none** (15:26:09: a bus crossing the junction, 0.89 to 0.96 for
+  two seconds): the layer has one witness. The tracker's object at the lead's place is the second one (stage 2 of
+  section 14: the lead as the tracker's object with the road model as the fall-back).
+* **A lead once known, at rest, on frames of 0.5 to 0.85 for as long as they last.** Nothing in such a frame tells
+  "still there" from "gone, and the model half believes in something" (the frame fits both for any far answer);
+  the model's own sign of "gone" is a probability under 0.5, which lets the track go within 2.5 s as before.
+* **The speed of a lead the model is unsure of.** The steps are the model's (two answers, the vehicle's speed and
+  another, taken in turns); the layer weighs an unsure frame's speed with (1 - p) / p x 1 m/s of lasting error
+  (`blend_v_std`) where the measured error against sure neighbours is 1.0 m/s rms at 0.85 to 0.95 and 1.75 m/s at
+  0.75 to 0.85 while driving (`blendv.py`; 37 frames in the lower band: not enough to set a number by). What goes
+  with the knobs are the steps of leads that did not know their distance. The tracker's `lead_v_jump` /
+  `lead_v_wait` are the tracker's and stay.
+* **The correction of the blend at speed** (the table above): the far answer is not 30 m + 4.5 s x the speed for a
+  frame of 0.85 to 0.95, and the lead reads 0.3 to 1.6 m short. A reading with the share that is there (0.3 to 0.6)
+  and its spread wants the stands and the approaches of section 13 measured with it; `blend_far_m` and
+  `blend_far_s` were left as they are.
+* **Far leads at night**: beyond 40 m the model is under 0.9 most of the time and the detector has a box in 84 % of
+  the sure time.
+* Not measured: the phone's cost (a few comparisons per road frame), the simulator (the knobs act on the object
+  layer's lead, which no scored stream of `alert_truth.py` reads).

@@ -146,6 +146,18 @@ Notes a reader needs:
   vehicle becomes the lead; `lead_dur` is how long this one has been it; the `lead_new` / `lead_lost` /
   `lead_change` events mark the changes (`how`: `cut_in` when the new one is 3 m or more nearer, `cut_out` when
   5 m or more farther).
+* **Lead values that are not a vehicle's** (drives recorded before `lead.json` had `acquire_known`,
+  `learn_or_coast`, `brake_stop` and `coast_front_m`: docs/RADAR.md section 19; all drives up to 3 December 2026).
+  The columns are the `lead` topic's as it was, with no mix-up of columns: (a) a lead acquired from frames that do
+  not know its distance (the road model's "perhaps", at its no-lead answer): `lead_d_std` above 3 m and 30 % of
+  `lead_d`, at rest often with `m_prob` 0.4 to 0.7 for its whole life, among them ten minutes in P on 3 December
+  (`gear` 0, 15:04:45 to 15:14:58); (b) a lead predicted into the car: `lead_d` under 2.1 m (the bumper) while `v`
+  is above 3 m/s, down to 0.3 m, with `m_d` 10 m and more beyond it; (c) `lead_v` under -2 m/s: a braking lead's
+  prediction taken through zero. A learner drops rows with `lead_d_std > max(3, 0.3 lead_d)`, `lead_d < 2.1` or
+  `lead_v < -2` from those drives (8.4 % / 0.2 % / 0.01 % of the lead rows of 3 December). With the knobs none of
+  the three is written. In P (`gear` 0) the lead is what it is elsewhere: a vehicle the road model knows (a car
+  parked ahead); `lead.json` `park_none` writes `lead` 0 there instead. `r_lead` in P is the object tracker's
+  object straight ahead, which nobody follows.
 * **Neighbours are what a forward camera gives.** The nearest vehicle ahead in the lane to the left and to the
   right (`n?_d`, `n?_vrel`), their count, the nearest oncoming one, and `n?_b_d`: a vehicle beside or behind, which
   can only be one the tracker remembers after it left the picture. Nothing looks back: a learner of lane changes

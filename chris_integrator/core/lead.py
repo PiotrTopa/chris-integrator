@@ -7,7 +7,12 @@ from .objects import AX, VX, VY, X, Y, class_of
 from .registry import NS
 
 LEAD_CFG = dict(time_gap_min_speed=1.0, ttc_min_closing=0.5, camera_to_front_m=None, brake_max_age_s=3.0,
-                ego_stop_confirm_s=0.3)
+                ego_stop_confirm_s=0.3,
+                # `park_none`: with the selector in P the car is in no traffic and has no path: no lead is presented
+                # (`present` false, `parked` true). The track itself goes on inside, so the lead is there at once when
+                # the selector leaves P. The gear is the vehicle's (`ego_state.signals.gear`, at most `gear_max_age_s`
+                # old); without one nothing changes. (docs/RADAR.md section 19)
+                park_none=False, gear_max_age_s=3.0)
 
 
 def ego_of(es, stop_confirm_s=0.3):
@@ -86,6 +91,9 @@ def lead_message(layer, es, road, lead, ego_T, cfg=LEAD_CFG):
     valid, reason, inputs = validity(es, () if live else ("vision",), ("speed",))
     if valid and not live and cam is None and road is None:
         valid, reason = False, "no object source"
+    parked = bool(c["park_none"]) and signal(es, "gear", c["gear_max_age_s"]) == "P"
+    if parked:
+        lead = None
     out = {"type": "lead", "api": 3, "seq": road.get("seq") if road else None, "ts_mono_ns": ts,
            "ts_real_ns": es.get("ts_real_ns"), "present": lead is not None, "mode": "none", "track_id": None,
            "source": "vision+ego" if src == "vehicle" else "vision",
@@ -178,4 +186,6 @@ def lead_message(layer, es, road, lead, ego_T, cfg=LEAD_CFG):
                   "brake": signal(es, "brake", c["brake_max_age_s"])}
     out["vision"] = vis
     out["class"] = None if lead is None else class_of(lead, T)     # non-critical: what kind of road user, if a sensor says
+    if c["park_none"]:
+        out["parked"] = parked
     return out
